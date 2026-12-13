@@ -2,7 +2,7 @@ import type { PlanKind } from "../../shared/bindings";
 import { en, tweakTitle } from "../../shared/i18n/en";
 import { Avatar, NoAvatar } from "../../shared/ui/Avatar";
 import { ErrorFlag, Group, Loading, Segmented, Sheet, Switch } from "../../shared/ui/parts";
-import { useFlow } from "../../app/store";
+import { updateBlocked, useFlow } from "../../app/store";
 
 const t = en.settings;
 
@@ -89,8 +89,7 @@ function formatChecked(unix: number): string {
   );
 }
 
-/** 08 §7.2: the update row under About — status, notes and the one action
-    that fits the state. Failed checks show Retry, never silence. */
+/** Keep update actions together, outside the window controls. */
 function UpdateRows() {
   const update = useFlow((s) => s.update);
   const updatePct = useFlow((s) => s.updatePct);
@@ -98,11 +97,13 @@ function UpdateRows() {
   const checkUpdate = useFlow((s) => s.checkUpdate);
   const installUpdate = useFlow((s) => s.installUpdate);
   const setNotesOpen = useFlow((s) => s.setUpdateNotesOpen);
-  const waitingScreen = useFlow((s) => s.screen.name === "waiting");
+  const blocked = useFlow((s) => updateBlocked(s.screen));
+  const issue = useFlow((s) => s.updateIssue);
+  const installed = useFlow((s) => s.whatsNew);
 
-  if (!update) return <Loading label={t.loading} />;
+  if (!update && !issue) return <Loading label={t.loading} />;
 
-  if (update.state === "dev") {
+  if (update?.state === "dev") {
     return (
       <div className="row one q">
         <span className="t">{en.update.devBuild}</span>
@@ -110,74 +111,66 @@ function UpdateRows() {
     );
   }
 
-  const errorText = (() => {
-    const error = update.error;
-    if (!error) return null;
-    if (error.reason === "integrity") return en.update.integrityFailed;
-    if (error.reason === "not_genuine") return en.update.notGenuine;
-    if (error.reason === "run_waiting") return en.update.busyBody;
-    if (error.reason === "no_release") return null;
-    return error.reason === "network" || error.reason === "manifest" ? error.message : en.update.failedBody;
-  })();
-
-  const statusText = (() => {
-    switch (update.state) {
-      case "ready":
-        return update.latest ? `${en.update.restart} · v${update.latest.version}` : en.update.restart;
-      case "downloading":
-      case "available":
-        return updatePct !== null ? `${en.update.downloading} ${updatePct} %` : en.update.downloading;
-      case "installing":
-        return en.update.installing;
-      case "checking":
-        return t.checking;
-      case "failed":
-        return en.update.failed;
-      case "up_to_date":
-        return en.update.upToDate;
-      default:
-        return en.update.neverChecked;
+  const u = en.update;
+  const state = update?.state;
+  const checking = state === "checking" || (updateBusy === "check" && state !== "downloading" && state !== "available");
+  const installing = state === "installing" || updateBusy === "install";
+  const downloading = state === "downloading" || state === "available";
+  const ready = state === "ready";
+  const status = () => {
+    if (installing) return u.installing;
+    if (checking) return t.checking;
+    if (downloading) return updatePct == null ? u.downloading : `${u.downloading} ${updatePct}%`;
+    if (ready && blocked) return u.busyBody;
+    if (issue && state !== "failed") return issue;
+    if (ready) return u.restartTitle;
+    if (state === "no_release") return u.noRelease;
+    if (state === "up_to_date") return u.upToDate;
+    if (state !== "failed") return u.neverChecked;
+    switch (update?.error?.reason) {
+      case "network": return u.network;
+      case "integrity": return u.integrityFailed;
+      case "not_genuine": return u.notGenuine;
+      case "local": return u.local;
+      case "manifest": return u.manifest;
+      default: return u.failedBody;
     }
-  })();
-
-  const hasNotes = (update.pending?.length ?? 0) > 0;
-  const canInstall = update.state === "ready" && !waitingScreen;
-
+  };
   return (
     <>
-      <div className="row">
-        <span className="t">{t.updates}</span>
-        <span className="b">
-          {statusText}
-          {update.checked_at != null && update.state !== "checking" ? ` · ${en.update.lastChecked} ${formatChecked(update.checked_at)}` : ""}
+      <div className="row update-row">
+        <span className="t">
+          {ready && !installing && update?.latest ? `${u.ready} · ${formatChecked(update.latest.build_id)}` : t.updates}
         </span>
-        <span className="end row-end">
-          {hasNotes && (
-            <button className="mini" onClick={() => setNotesOpen(true)}>
-              {en.update.notes}
-            </button>
+        <div className="b" role="status">
+          {status()}
+          {!issue && !checking && (state === "up_to_date" || state === "no_release") && update?.checked_at
+            ? ` · ${u.lastChecked} ${formatChecked(update.checked_at)}` : null}
+          {downloading && updatePct !== null && (
+            <div className="bar-track" role="progressbar" aria-label={u.downloading} aria-valuenow={updatePct}>
+              <span style={{ transform: `scaleX(${updatePct / 100})` }} />
+            </div>
           )}
-          {canInstall ? (
-            <button className="mini go" disabled={updateBusy !== null} onClick={() => void installUpdate()}>
-              {updateBusy === "install" ? en.update.installing : en.update.restart}
-            </button>
-          ) : update.state === "downloading" || update.state === "available" ? (
-            <span className="tag num">{updatePct !== null ? `${updatePct} %` : en.update.downloadingShort}</span>
-          ) : (
-            <button className="mini" disabled={updateBusy !== null} onClick={() => void checkUpdate()}>
-              {updateBusy === "check" ? t.checking : update.state === "failed" ? en.common.retry : t.checkNow}
-            </button>
-          )}
-        </span>
-      </div>
-      {errorText && (
-        <div className="row one q">
-          <span className="t warn">{errorText}</span>
         </div>
-      )}
-      {update.state === "ready" && waitingScreen && (
-        <div className="row one q">
-          <span className="t">{en.update.busyBody}</span>
+        <div className="end row-end">
+          {!!update?.pending.length && (ready || downloading) && !installing && (
+            <button className="mini" onClick={() => setNotesOpen("pending")}>{u.notes}</button>
+          )}
+          {ready && !installing ? (
+            <button className="mini go" disabled={blocked || updateBusy !== null} onClick={() => void installUpdate()}>
+              {u.restart}
+            </button>
+          ) : !downloading && !installing && (
+            <button className="mini" disabled={checking} onClick={() => void checkUpdate()}>
+              {issue || state === "failed" ? en.common.retry : t.checkNow}
+            </button>
+          )}
+        </div>
+      </div>
+      {installed && (
+        <div className="row one">
+          <span className="t">{en.whatsNew.installedTitle}</span>
+          <button className="mini end" onClick={() => setNotesOpen("installed")}>{u.notes}</button>
         </div>
       )}
     </>
@@ -244,6 +237,7 @@ export function Settings() {
   return (
     <Sheet title={t.title} sub={t.sub}>
       <div className="list plain">
+        <UpdateRows />
         <Group title={t.account} />
         <AccountRows />
 
@@ -273,7 +267,6 @@ export function Settings() {
             {update?.build_id != null && <span className="build"> {formatChecked(update.build_id)}</span>}
           </span>
         </div>
-        <UpdateRows />
         <div className="row one">
           <span className="t">{t.catalogue}</span>
           <span className="tag num end">{changes > 0 ? t.changes(changes) : en.common.dash}</span>

@@ -20,7 +20,7 @@ import { After } from "../screens/scanning/After";
 import { Measuring } from "../screens/scanning/Measuring";
 import { Scanning } from "../screens/scanning/Scanning";
 import { Settings } from "../screens/settings/Settings";
-  import { WhatsNewHost } from "../screens/settings/WhatsNew";
+import { WhatsNewHost } from "../screens/settings/WhatsNew";
 import { Waiting } from "../screens/waiting/Waiting";
 import { dialOf } from "./dial";
 import { BUSY, useFlow, type Page, type Screen, type Tab } from "./store";
@@ -101,6 +101,7 @@ export function App() {
     // 07 §6: Ctrl+1, 2 and 3 switch pages, Esc closes what may close.
     const onKey = (event: KeyboardEvent) => {
       const flow = useFlow.getState();
+      if (flow.updateNotesOpen) return;
       if (event.key === "Escape" && flow.overlay && flow.overlay.name !== "undoing") {
         event.preventDefault();
         flow.setOverlay(null);
@@ -133,7 +134,7 @@ export function App() {
         {page === "account" ? <SignIn /> : page === "history" ? <History /> : page === "pc" ? <ThisPc scan={lastScan} /> : page === "settings" ? <Settings /> : <ScreenView screen={screen} />}
       </div>
       <OverlayView />
-      <WhatsNewHost />
+      {page === "settings" && !closeRequested && <WhatsNewHost />}
       <Toasts />
       {closeRequested && <CloseDialog />}
     </div>

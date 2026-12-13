@@ -1,6 +1,6 @@
 //! Updates (08 §7, B57), built like Open Dock's: `latest.json` from the
 //! newest GitHub release, compared by build id. A newer build is downloaded
-//! in the background and checked against the embedded key; the title bar
+//! in the background and checked against the embedded key; Settings
 //! then offers `Restart to update`, which installs it silently and starts
 //! the app again. Never during a task, and never while a run waits.
 //!
@@ -34,9 +34,6 @@ const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(15);
 const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// While the engine works (a scan, a measurement, an apply), the check waits.
 const DEFERRED_CHECK_RETRY: Duration = Duration::from_secs(10 * 60);
-/// The installer downloads in about a second; the state stays long enough
-/// to be seen instead of flashing past.
-const MIN_DOWNLOAD_DISPLAY: Duration = Duration::from_millis(1800);
 const MANIFEST_LIMIT: usize = 1 << 20;
 const MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
 /// Progress events at most this often, in bytes.
@@ -93,7 +90,9 @@ pub enum UpdateState {
     Ready,
     /// The app is closing to install.
     Installing,
-    /// The last check or download failed; `error` says why.
+    // No public update manifest is available.
+    NoRelease,
+    // The last check or download failed; `error` says why.
     Failed,
 }
 
@@ -147,9 +146,8 @@ pub struct ReleaseManifest {
 #[derive(Default)]
 struct Inner {
     status: Option<UpdateStatus>,
-    manifest: Option<ReleaseManifest>,
-    /// A downloaded, verified installer: build id and path.
-    staged: Option<(i64, PathBuf)>,
+    /// Never replace the manifest independently of its verified installer.
+    staged: Option<(ReleaseManifest, PathBuf)>,
     /// The last attempt, also a failed one, so checks do not pile up.
     last_attempt: Option<Instant>,
 }
@@ -274,18 +272,37 @@ pub fn check_and_stage(app: &AppHandle) -> Result<UpdateStatus, UpdateError> {
             },
         );
     }
-    cycle(app, current).inspect_err(|error| {
-        log::warn!("update: {error}");
-        // A ready installer stays ready when a later check fails, say offline.
-        let mut failed = status(app);
-        if previous.state == UpdateState::Ready {
-            failed.state = UpdateState::Ready;
-        } else {
-            failed.state = UpdateState::Failed;
-            failed.error = Some(error.clone());
+    cycle(app, current).or_else(|error| {
+        let next = check_failure(previous, &error);
+        set_status(app, &next);
+        if next.state == UpdateState::Failed {
+            log::warn!("update: {error}");
+            return Err(error);
         }
-        set_status(app, &failed);
+        log::info!("update: {error}");
+        Ok(next)
     })
+}
+
+fn check_failure(previous: UpdateStatus, error: &UpdateError) -> UpdateStatus {
+    if previous.state == UpdateState::Ready {
+        return previous;
+    }
+    let missing = *error == UpdateError::NoRelease;
+    UpdateStatus {
+        state: if missing {
+            UpdateState::NoRelease
+        } else {
+            UpdateState::Failed
+        },
+        checked_at: if missing {
+            Some(now_s())
+        } else {
+            previous.checked_at
+        },
+        error: (!missing).then(|| error.clone()),
+        ..initial()
+    }
 }
 
 fn cycle(app: &AppHandle, current: i64) -> Result<UpdateStatus, UpdateError> {
@@ -297,11 +314,6 @@ fn cycle(app: &AppHandle, current: i64) -> Result<UpdateStatus, UpdateError> {
         if newer { "newer" } else { "up to date" }
     );
     let updates = app.state::<Updates>();
-    let staged = {
-        let mut inner = updates.lock();
-        inner.manifest = Some(manifest.clone());
-        inner.staged.clone()
-    };
     let mut status = UpdateStatus {
         state: if newer {
             UpdateState::Available
@@ -322,32 +334,41 @@ fn cycle(app: &AppHandle, current: i64) -> Result<UpdateStatus, UpdateError> {
         ..initial()
     };
     if !newer {
+        updates.lock().staged = None;
         set_status(app, &status);
         return Ok(status);
     }
-    if staged.is_some_and(|(id, path)| id == manifest.build_id && path.exists()) {
-        status.state = UpdateState::Ready;
-        set_status(app, &status);
-        return Ok(status);
+    // A refresh must not replace a ready build with a different file for the same id.
+    if updates
+        .lock()
+        .staged
+        .as_ref()
+        .is_some_and(|(old, path)| old.build_id == manifest.build_id && path.exists())
+    {
+        let ready = UpdateStatus {
+            checked_at: status.checked_at,
+            ..self::status(app)
+        };
+        set_status(app, &ready);
+        return Ok(ready);
     }
     status.state = UpdateState::Downloading;
     set_status(app, &status);
-    let started = Instant::now();
     let path = download(app, &manifest).or_else(|error| {
+        if !matches!(error, UpdateError::Network { .. }) {
+            return Err(error);
+        }
         // One retry for a connection that dropped in the middle.
         log::info!("update: the download failed ({error}); trying again in 3 s");
         std::thread::sleep(Duration::from_secs(3));
         download(app, &manifest)
     })?;
-    if let Some(rest) = MIN_DOWNLOAD_DISPLAY.checked_sub(started.elapsed()) {
-        std::thread::sleep(rest);
-    }
     log::info!(
         "update: build {} downloaded to {}",
         manifest.build_id,
         path.display()
     );
-    updates.lock().staged = Some((manifest.build_id, path));
+    updates.lock().staged = Some((manifest, path));
     status.state = UpdateState::Ready;
     set_status(app, &status);
     Ok(status)
@@ -423,7 +444,7 @@ fn version_badge(target: &str) -> String {
 /// `Restart to update`: checks that nothing runs or waits, verifies the
 /// installer again just before it runs, keeps the notes for after the
 /// restart, starts the install chain and exits.
-pub fn install(app: &AppHandle) -> Result<(), UpdateError> {
+pub fn install(app: &AppHandle, build_id: i64) -> Result<(), UpdateError> {
     let current = local_build_id().ok_or(UpdateError::NotInstalled)?;
     let updates = app.state::<Updates>();
     let Some(_working) = updates.work() else {
@@ -433,37 +454,40 @@ pub fn install(app: &AppHandle) -> Result<(), UpdateError> {
     let _task = state.begin().map_err(|_| UpdateError::TaskRunning)?;
     install::ensure_nothing_waits()?;
 
-    let (staged, manifest) = {
-        let inner = updates.lock();
-        (inner.staged.clone(), inner.manifest.clone())
-    };
-    let manifest = match manifest {
-        Some(manifest) if manifest.build_id > current => manifest,
-        _ => fetch_manifest()?,
-    };
-    if manifest.build_id <= current {
-        return Err(UpdateError::Manifest {
-            message: "there is no newer build".into(),
-        });
+    let previous = status(app);
+    let (manifest, installer) = updates
+        .lock()
+        .staged
+        .clone()
+        .filter(|(m, _)| {
+            previous.state == UpdateState::Ready && m.build_id > current && m.build_id == build_id
+        })
+        .ok_or(UpdateError::Working)?;
+    // Restart only uses the already staged build. A broken cache needs a new check.
+    if let Err(error) = std::fs::read(&installer)
+        .map_err(|e| UpdateError::Local {
+            message: e.to_string(),
+        })
+        .and_then(|bytes| verify::verify_installer(&bytes, &manifest))
+    {
+        updates.lock().staged = None;
+        set_status(
+            app,
+            &UpdateStatus {
+                state: UpdateState::Failed,
+                error: Some(error.clone()),
+                ..previous
+            },
+        );
+        return Err(error);
     }
-    // Verified again right before it runs, not only when it was downloaded.
-    let installer = match staged {
-        Some((id, path))
-            if id == manifest.build_id
-                && std::fs::read(&path)
-                    .is_ok_and(|bytes| verify::verify_installer(&bytes, &manifest).is_ok()) =>
-        {
-            path
-        }
-        _ => download(app, &manifest)?,
-    };
+    let dir = updates_dir()?;
     notes::persist(
         current,
         manifest.build_id,
         &manifest.version,
         &manifest.releases,
     );
-    let previous = status(app);
     set_status(
         app,
         &UpdateStatus {
@@ -472,11 +496,7 @@ pub fn install(app: &AppHandle) -> Result<(), UpdateError> {
             ..previous.clone()
         },
     );
-    if let Err(error) = install::spawn(
-        &updates_dir()?,
-        &installer,
-        &version_badge(&manifest.version),
-    ) {
+    if let Err(error) = install::spawn(&dir, &installer, &version_badge(&manifest.version)) {
         set_status(
             app,
             &UpdateStatus {
@@ -561,6 +581,30 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn missing_manifest_is_not_a_failed_or_successful_version_comparison() {
+        let status = check_failure(initial(), &UpdateError::NoRelease);
+        assert_eq!(status.state, UpdateState::NoRelease);
+        assert!(status.error.is_none() && status.checked_at.is_some());
+        assert_eq!(
+            check_failure(status, &UpdateError::Integrity).state,
+            UpdateState::Failed
+        );
+    }
+
+    #[test]
+    fn failed_refresh_preserves_the_previous_ready_build_and_notes() {
+        let ready = UpdateStatus {
+            state: UpdateState::Ready,
+            latest: Some(LatestBuild {
+                version: "1".into(),
+                build_id: 42,
+            }),
+            ..initial()
+        };
+        assert_eq!(check_failure(ready.clone(), &UpdateError::Integrity), ready);
+    }
 
     #[test]
     fn the_background_check_waits_and_skips_recent_attempts() {

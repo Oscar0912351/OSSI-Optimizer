@@ -155,7 +155,7 @@ export const commands = {
 	 *  `Restart to update`. Refused while a task runs or a run waits, so the
 	 *  confirmation after a restart happens with the build that wrote (08 §7.2).
 	 */
-	updateInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", undefined, options),
+	updateInstall: (buildId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", { buildId }, options),
 	/**  The notes of the update that just finished, if not seen yet. */
 	updateWhatsNew: (options?: InvokeOptions) => __TAURI_INVOKE<WhatsNew_Serialize | null>("update_whats_new", undefined, options),
 	/**  Marks the notes as seen, so they do not show again at the next start. */
@@ -1865,9 +1865,7 @@ export type UpdateState =
 /**  Downloaded and verified, ready for `Restart to update`. */
 "ready" | 
 /**  The app is closing to install. */
-"installing" | 
-/**  The last check or download failed; `error` says why. */
-"failed";
+"installing" | "no_release" | "failed";
 
 export type UpdateStatus = UpdateStatus_Serialize | UpdateStatus_Deserialize;
 

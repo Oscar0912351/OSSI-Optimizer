@@ -13,7 +13,9 @@ $copy = @{
     closing     = 'Closing the app'
     installing  = 'Installing the update'
     relaunching = 'Starting again'
-    failed      = "The update couldn't be installed. The current version starts again."
+    failed      = "The update couldn't be installed. Reopening Optimizer."
+    reopenFailed = "Couldn't reopen Optimizer. Open it from the Start menu."
+    stillOpen   = "Optimizer is still running. Close it and try again."
     done        = 'Starting again'
 }
 
@@ -23,7 +25,8 @@ $xaml = @'
         Width="320" Height="320"
         WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent"
-        Topmost="True" ShowInTaskbar="False"
+        Topmost="False" ShowActivated="False" ShowInTaskbar="True"
+        Title="Updating OSSI Optimizer"
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Ideal">
@@ -101,12 +104,12 @@ $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(180)
 $timer.Add_Tick({
     # A safety net: the window never outlives the update by much.
-    if (((Get-Date) - $started).TotalMinutes -gt 3) { $window.Close(); return }
+    if (((Get-Date) - $started).TotalSeconds -gt 215) { $window.Close(); return }
     $name = 'closing'
     try { $name = ([System.IO.File]::ReadAllText($stageFile)).Trim() } catch { $name = 'done' }
     if ($name -eq 'done') { $window.Close(); return }
     if ($copy.ContainsKey($name)) { $stage.Text = $copy[$name] }
-    if ($name -eq 'failed') {
+    if ($name -in @('failed', 'reopenFailed', 'stillOpen')) {
         $arc.Stroke = New-Object System.Windows.Media.SolidColorBrush($red)
         $stage.Foreground = New-Object System.Windows.Media.SolidColorBrush($red)
     } else {

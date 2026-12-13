@@ -104,7 +104,7 @@ const signature = sign(null, signedMessage, signingKey).toString("base64");
 const manifest = {
   version,
   build_id: buildId,
-  url: `${REPO}/releases/latest/download/${ASSET}`,
+  url: `${REPO}/releases/download/v${version}-b${buildId}/${ASSET}`,
   sha256,
   signature,
   size: bytes.length,

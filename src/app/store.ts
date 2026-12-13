@@ -146,8 +146,8 @@ interface Flow {
   updatePct: number | null;
   /** Notes of the update that just finished, shown once (null = none or seen). */
   whatsNew: WhatsNew_Serialize | null;
-  /** The release notes dialog is open for a pending update. */
-  updateNotesOpen: boolean;
+  updateNotesOpen: "installed" | "pending" | null;
+  updateIssue: string | null;
   /** A manual check or install runs. */
   updateBusy: "check" | "install" | null;
 
@@ -159,7 +159,7 @@ interface Flow {
   onUpdateProgress: (progress: UpdateProgress) => void;
   checkUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
-  setUpdateNotesOpen: (open: boolean) => void;
+  setUpdateNotesOpen: (open: "installed" | "pending" | null) => void;
   dismissWhatsNew: () => Promise<void>;
   loadExcluded: () => Promise<void>;
   includeAgain: (ids: string[]) => Promise<void>;
@@ -238,6 +238,11 @@ function osOf(screen: Screen): OsInfo | null {
 }
 
 const PENDING: ItemStatus[] = ["pending_reboot", "pending_sign_out", "in_progress"];
+
+export function updateBlocked(screen: Screen) {
+  return BUSY.includes(screen.name) || screen.name === "waiting" ||
+    (screen.name === "report" && pendingItems(screen.report.run).length > 0);
+}
 
 export function pendingItems(run: Run_Serialize) {
   return run.items.filter((i) => PENDING.includes(i.status));
@@ -448,39 +453,56 @@ export const useFlow = create<Flow>((set, get) => {
     update: null,
     updatePct: null,
     whatsNew: null,
-    updateNotesOpen: false,
+    updateNotesOpen: null,
+    updateIssue: null,
     updateBusy: null,
 
     loadUpdate: async () => {
-      try {
-        const [status, notes] = await Promise.all([commands.updateStatus(), commands.updateWhatsNew()]);
-        set({ update: status, whatsNew: notes });
-      } catch (error) {
-        console.error("update status failed", asCommandError(error));
-      }
+      const snapshot = get().update;
+      await Promise.all([
+        commands.updateStatus().then((status) => {
+          if (get().update === snapshot) get().onUpdateStatus(status);
+        }, (error: unknown) => {
+          console.error("update status failed", asCommandError(error));
+          if (!get().update) set({ updateIssue: en.update.failedBody });
+        }),
+        commands.updateWhatsNew().then((notes) => set({ whatsNew: notes }), (error: unknown) => {
+          console.error("update notes failed", asCommandError(error));
+        }),
+      ]);
     },
 
     onUpdateStatus: (status) => {
-      set({ update: status, ...(status.state !== "downloading" ? { updatePct: null } : {}) });
+      const sameBuild = get().update?.latest?.build_id === status.latest?.build_id;
+      set({
+        update: status,
+        updateIssue: null,
+        ...(status.state !== "downloading" || !sameBuild ? { updatePct: null } : {}),
+        ...(!sameBuild && get().updateNotesOpen === "pending" ? { updateNotesOpen: null } : {}),
+      });
     },
 
     onUpdateProgress: (progress) => {
+      if (get().update?.state !== "downloading") return;
       set({ updatePct: progress.total > 0 ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100)) : null });
     },
 
     checkUpdate: async () => {
-      if (get().updateBusy) return;
-      set({ updateBusy: "check" });
+      const state = get().update?.state;
+      if (get().updateBusy || state === "checking" || state === "downloading" || state === "installing") return;
+      set({ updateBusy: "check", updateIssue: null });
       try {
         const status = await commands.updateCheck();
-        set({ update: status });
+        get().onUpdateStatus(status);
       } catch (error) {
         console.error("update check failed", asCommandError(error));
         // The engine already moved the status to failed; refresh it.
         try {
-          set({ update: await commands.updateStatus() });
+          const status = await commands.updateStatus();
+          get().onUpdateStatus(status);
+          if (!status.error) set({ updateIssue: en.update.failedBody });
         } catch {
-          /* the status event or the next check carries it */
+          set({ updateIssue: en.update.failedBody });
         }
       } finally {
         set({ updateBusy: null });
@@ -488,27 +510,25 @@ export const useFlow = create<Flow>((set, get) => {
     },
 
     installUpdate: async () => {
-      if (get().updateBusy) return;
-      set({ updateBusy: "install" });
+      const { screen, overlay, updateBusy, update } = get();
+      if (updateBusy || update?.state !== "ready" || !update.latest || overlay || updateBlocked(screen)) return;
+      set({ updateBusy: "install", updateIssue: null });
       try {
-        await commands.updateInstall();
+        await commands.updateInstall(update.latest.build_id);
         // If this returns at all, the install never started (the app would
         // be closing). The engine restored the previous status.
       } catch (error) {
         const commandError = asCommandError(error);
         console.error("update install failed", commandError);
-        if (commandError.kind === "update" && commandError.error.reason === "run_waiting") {
-          get().pushToast(en.update.runWaiting);
-        } else if (commandError.kind === "update" && commandError.error.reason === "task_running") {
-          get().pushToast(en.errors.taskRunning);
-        } else {
-          get().pushToast(en.update.installFailed);
-        }
+        const reason = commandError.kind === "update" ? commandError.error.reason : null;
         try {
-          set({ update: await commands.updateStatus() });
+          get().onUpdateStatus(await commands.updateStatus());
         } catch {
-          /* next status event carries it */
+          set({ update });
         }
+        set({ updateIssue: reason === "run_waiting" ? en.update.runWaiting :
+          reason === "task_running" ? en.errors.taskRunning :
+          reason === "working" ? en.update.working : en.update.installFailed });
       } finally {
         set({ updateBusy: null });
       }
@@ -517,7 +537,7 @@ export const useFlow = create<Flow>((set, get) => {
     setUpdateNotesOpen: (open) => set({ updateNotesOpen: open }),
 
     dismissWhatsNew: async () => {
-      set({ whatsNew: null });
+      set({ whatsNew: null, updateNotesOpen: null });
       try {
         await commands.updateWhatsNewDismiss();
       } catch (error) {

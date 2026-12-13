@@ -11,6 +11,12 @@ function Set-Stage([string]$name) {
 }
 
 try { Wait-Process -Id $appPid -Timeout 15 } catch {}
+if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) {
+    Set-Stage 'stillOpen'
+    Start-Sleep -Seconds 4
+    Set-Stage 'done'
+    exit 1
+}
 Start-Sleep -Milliseconds 450
 
 Set-Stage 'installing'
@@ -40,7 +46,12 @@ if ($installedOk) {
 
 # A build run from elsewhere is replaced by the installed one once it exists.
 $target = if (Test-Path -LiteralPath $installed) { $installed } else { $current }
-try { Start-Process -FilePath $target } catch {}
+try {
+    Start-Process -FilePath $target -ErrorAction Stop
+} catch {
+    Set-Stage 'reopenFailed'
+    Start-Sleep -Seconds 5
+}
 
 Set-Stage 'done'
 # The window polls every 180 ms and closes on 'done'; give it time to see it.

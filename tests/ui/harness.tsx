@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { CommandError, Measurement_Serialize, Phase, PlanKind, Run_Serialize } from "../../src/shared/bindings";
 import { App } from "../../src/app/App";
+import { useFlow } from "../../src/app/store";
 import {
   ANON_SCAN,
   CATALOG_INFO,
@@ -40,6 +41,7 @@ interface Faults {
 }
 
 interface TestControl {
+  download: (percent: number) => void;
   calls: RecordedCall[];
   faults: Faults;
   getExcluded: () => string[];
@@ -104,7 +106,10 @@ let lastRun: Run_Serialize | null = persisted
     ? buildIssueHistoryReport().run
     : null;
 const issueReport = startMode === "history-issues" ? buildIssueHistoryReport() : null;
-let uiPrefs = { measure: params.get("measure") === "1", first_plan: "optimized" as PlanKind, welcomed: true };
+let uiPrefs = { measure: params.get("measure") === "1", first_plan: "optimized" as PlanKind, welcomed: !params.has("welcome") };
+const release = { version: "0.1.1", build_id: 1765010000, changes: [{ kind: "fixed" as const, text: "Example release note." }] };
+const current = { version: "0.1.0", build_id: 1765000000, latest: null, pending: [], checked_at: 1765000100, error: null };
+const ready = { ...current, state: "ready" as const, latest: release, pending: [release] };
 
 function savePersisted() {
   if (!persistState) return;
@@ -118,6 +123,11 @@ function savePersisted() {
 }
 
 window.__OSSI_TEST__ = {
+  download: (percent) => {
+    const flow = useFlow.getState();
+    flow.onUpdateStatus({ ...ready, state: percent === 100 ? "ready" : "downloading" });
+    flow.onUpdateProgress({ downloaded: percent, total: 100 });
+  },
   calls,
   faults,
   getExcluded: () => [...initialExcluded].sort(),
@@ -381,10 +391,20 @@ mockIPC(
         return lastRun
           ? { runs: [buildRunSummary(lastRun)], owned: { [lastRun.id]: buildReport(lastRun).owned } }
           : { runs: [], owned: {} };
-      case "update_status":
+      case "update_status": {
+        const state = params.get("update") ?? "up_to_date";
+        if (state === "ready") return ready;
+        if (state === "failed") return { ...current, state, error: { reason: "network", message: "test network error" } };
+        return { ...current, state };
+      }
       case "update_check":
-        return { state: "up_to_date", version: "0.1.0", build_id: 1765000000, latest: null, pending: [], checked_at: 1765000100, error: null };
+        return { ...current, state: "up_to_date" };
+      case "update_install":
+        return commandError({ kind: "update", error: { reason: "run_waiting" } });
       case "update_whats_new":
+        if (params.has("notes")) return { from_build_id: 1765000000, to_build_id: release.build_id, version: release.version, releases: [release] };
+        return null;
+      case "update_whats_new_dismiss":
         return null;
       case "plugin:window|is_maximized":
         return false;

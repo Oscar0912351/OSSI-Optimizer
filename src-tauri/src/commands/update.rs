@@ -30,9 +30,9 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateStatus, CommandError> 
 /// confirmation after a restart happens with the build that wrote (08 §7.2).
 #[tauri::command]
 #[specta::specta]
-pub async fn update_install(app: AppHandle) -> Result<(), CommandError> {
-    let result = blocking(app, |app, _| {
-        crate::update::install(app).map_err(CommandError::from)
+pub async fn update_install(app: AppHandle, build_id: u32) -> Result<(), CommandError> {
+    let result = blocking(app, move |app, _| {
+        crate::update::install(app, i64::from(build_id)).map_err(CommandError::from)
     })
     .await;
     logged("update_install", result)

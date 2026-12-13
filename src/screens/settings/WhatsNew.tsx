@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { ChangeKind, ReleaseEntry_Serialize } from "../../shared/bindings";
 import { en } from "../../shared/i18n/en";
 import { Modal } from "../../shared/ui/Overlay";
@@ -48,103 +47,24 @@ function Notes({ releases }: { releases: ReleaseEntry_Serialize[] }) {
   );
 }
 
-function Dialog({
-  sub,
-  releases,
-  progress,
-  actions,
-  onClose,
-}: {
-  sub: string;
-  releases: ReleaseEntry_Serialize[];
-  progress?: number | null;
-  actions: ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <Modal title={en.whatsNew.title} onClose={onClose}>
-      <p>{sub}</p>
-      <Notes releases={releases} />
-      {progress != null && (
-        <div
-          className="bar-track"
-          role="progressbar"
-          aria-label={en.update.downloadingShort}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress)}
-        >
-          <span style={{ transform: `scaleX(${progress / 100})` }} />
-        </div>
-      )}
-      <div className="acts">{actions}</div>
-    </Modal>
-  );
-}
-
-/** Shown in two places: when the user asks for the notes of an update that
-    is ready (the pill or Settings), and once by itself after the restart,
-    until dismissed. Rust deletes the latter when they close. */
 export function WhatsNewHost() {
   const update = useFlow((s) => s.update);
-  const updatePct = useFlow((s) => s.updatePct);
   const whatsNew = useFlow((s) => s.whatsNew);
   const notesOpen = useFlow((s) => s.updateNotesOpen);
   const setNotesOpen = useFlow((s) => s.setUpdateNotesOpen);
-  const installUpdate = useFlow((s) => s.installUpdate);
-  const updateBusy = useFlow((s) => s.updateBusy);
   const dismissWhatsNew = useFlow((s) => s.dismissWhatsNew);
 
-  const pending = update?.pending ?? [];
-  if (notesOpen && pending.length > 0) {
-    const ready = update?.state === "ready";
-    const close = () => setNotesOpen(false);
-    return (
-      <Dialog
-        sub={
-          ready
-            ? en.whatsNew.pendingBody
-            : update?.state === "failed"
-              ? en.update.failedBody
-              : en.whatsNew.pendingBody
-        }
-        releases={pending}
-        progress={update?.state === "downloading" ? updatePct : null}
-        onClose={close}
-        actions={
-          ready ? (
-            <>
-              <button className="btn glass md" onClick={close}>
-                {en.whatsNew.later}
-              </button>
-              <button className="cta sm" autoFocus disabled={updateBusy !== null} onClick={() => void installUpdate()}>
-                {updateBusy === "install" ? en.update.installing : en.update.restart}
-              </button>
-            </>
-          ) : (
-            <button className="btn glass md" autoFocus onClick={close}>
-              {en.common.close}
-            </button>
-          )
-        }
-      />
-    );
-  }
-
-  if (whatsNew) {
-    return (
-      <Dialog
-        sub={en.whatsNew.installedBody}
-        releases={whatsNew.releases}
-        onClose={() => void dismissWhatsNew()}
-        actions={
-          <button className="cta sm" autoFocus onClick={() => void dismissWhatsNew()}>
-            {en.whatsNew.done}
-          </button>
-        }
-      />
-    );
-  }
-
-  return null;
+  const installed = notesOpen === "installed";
+  const releases = installed ? whatsNew?.releases : update?.pending;
+  if (!notesOpen || !releases?.length) return null;
+  const close = () => installed ? void dismissWhatsNew() : setNotesOpen(null);
+  return (
+    <Modal title={en.whatsNew.title} onClose={close}>
+      <p>{installed ? en.whatsNew.installedBody : en.whatsNew.pendingBody}</p>
+      <Notes releases={releases} />
+      <div className="acts">
+        <button className="cta sm" autoFocus onClick={close}>{en.whatsNew.done}</button>
+      </div>
+    </Modal>
+  );
 }
