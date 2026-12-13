@@ -416,3 +416,55 @@ fn gpu_driver_settings_round_trip() {
         "no graphics driver setting could be tested here"
     );
 }
+
+/// The Startup tab's switch (plan 15 §9): turn one Run or folder entry and
+/// one packaged startup task off and on, the way Settings does, and check
+/// that each ends as it was. Needs at least one of each in the VM (Windows
+/// Terminal brings a startup task).
+#[test]
+#[ignore = "writes to Windows; only in the test VM"]
+fn startup_app_switches_round_trip() {
+    use ossi_engine::autostart::{self, AutostartSource};
+    if !in_vm() {
+        eprintln!("skipped: set OSSI_VM=1 in the test VM");
+        return;
+    }
+    let _com = ComScope::enter();
+    let store = ossi_engine::store::Store::system().unwrap();
+    let before = autostart::list().unwrap();
+    let mut tested = 0;
+    for packaged in [false, true] {
+        let Some(entry) = before
+            .entries
+            .iter()
+            .find(|e| !e.by_policy && (e.source == AutostartSource::Packaged) == packaged)
+        else {
+            eprintln!(
+                "no {} startup app here",
+                if packaged {
+                    "packaged"
+                } else {
+                    "Run or folder"
+                }
+            );
+            continue;
+        };
+        let flipped = autostart::set_enabled(&store, &entry.id, !entry.enabled).unwrap();
+        assert_eq!(flipped, !entry.enabled, "{}: switched", entry.id);
+        let read = autostart::list().unwrap();
+        let now = read.entries.iter().find(|e| e.id == entry.id).unwrap();
+        assert_eq!(now.enabled, !entry.enabled, "{}: read back", entry.id);
+        let back = autostart::set_enabled(&store, &entry.id, entry.enabled).unwrap();
+        assert_eq!(back, entry.enabled, "{}: back as before", entry.id);
+        tested += 1;
+    }
+    assert!(tested > 0, "no startup app could be tested here");
+    let after = autostart::list().unwrap();
+    let states = |l: &autostart::AutostartList| -> Vec<(String, bool)> {
+        l.entries
+            .iter()
+            .map(|e| (e.id.clone(), e.enabled))
+            .collect()
+    };
+    assert_eq!(states(&after), states(&before), "every app as before");
+}

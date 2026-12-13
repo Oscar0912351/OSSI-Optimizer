@@ -1,8 +1,8 @@
 //! `read` for every operation type (01 §3.2, 03 §8). `write`, `restore` and
 //! the raw snapshot are in `write` (05 §9).
 
-mod startup;
-mod write;
+pub(crate) mod startup;
+pub(crate) mod write;
 
 pub use write::{SystemOps, WindowsRestorePoints};
 

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 log = "0.4.35"
+quick-xml = "0.42.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "time", "serde_json"], optional = true }
@@ -28,7 +29,9 @@ specta = ["dep:specta", "dep:specta-typescript"]
 [dependencies.windows]
 version = "0.62"
 features = [
+    "ApplicationModel",
     "Foundation",
+    "Foundation_Collections",
     "Management_Deployment",
     "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemServices",
@@ -51,6 +54,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Ioctl",
@@ -58,6 +62,7 @@ features = [
     "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Power",
+    "Win32_System_ProcessStatus",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Restore",

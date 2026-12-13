@@ -12,12 +12,14 @@ pub(crate) mod power;
 pub(crate) mod process;
 pub(crate) mod registry;
 pub(crate) mod restore;
+pub(crate) mod running;
 pub(crate) mod services;
 pub(crate) mod shell;
 pub(crate) mod signature;
 pub(crate) mod smbios;
 pub(crate) mod tasks;
 pub(crate) mod token;
+pub(crate) mod version;
 pub(crate) mod wmi;
 
 use windows::core::HRESULT;

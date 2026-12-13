@@ -1,4 +1,6 @@
 import type {
+  AutostartEntry_Serialize,
+  AutostartList_Serialize,
   Comparison_Serialize,
   Cost,
   Finding_Serialize,
@@ -691,5 +693,35 @@ export function buildRunSummary(run: Run_Serialize): RunSummary_Serialize {
     not_effective: run.items.filter((i) => i.status === "not_effective").length,
     undone: run.undo.filter((u) => u.status === "restored" || u.status === "restored_pending_reboot").length,
     restore_point: run.restore_point?.outcome ?? null,
+  };
+}
+
+/** Plan 15: anonymous startup apps covering every kind of row. */
+export function buildAutostartList(mode: string): AutostartList_Serialize {
+  const entry = (over: Partial<AutostartEntry_Serialize> & Pick<AutostartEntry_Serialize, "id" | "name">): AutostartEntry_Serialize => ({
+    publisher: "Example Corp",
+    source: "run_user",
+    program: "C:\Program Files\Example\app.exe",
+    enabled: true,
+    by_policy: false,
+    all_in: { kind: "turns_off" },
+    at_sign_in: null,
+    now: null,
+    ...over,
+  });
+  const entries: AutostartEntry_Serialize[] = [
+    entry({ id: "run-user:Chat", name: "Chat App", at_sign_in: { cpu_ms: 4200, disk_bytes: 90 * 2 ** 20, level: "high", sign_ins: 3 }, now: { processes: 4, memory_bytes: 310 * 2 ** 20 } }),
+    entry({ id: "run-machine:Tray", name: "Device Tray", all_in: { kind: "keeps", reason: "driver" }, at_sign_in: { cpu_ms: 420, disk_bytes: 200 * 1024, level: "medium", sign_ins: 3 } }),
+    entry({ id: "run-user:Music", name: "Music Player", enabled: false, at_sign_in: { cpu_ms: 120, disk_bytes: 100 * 1024, level: "low", sign_ins: 2 } }),
+    entry({ id: "package:Example.Notes_abc:NotesStartup", name: "Notes", source: "packaged", all_in: { kind: "untouched" }, now: { processes: 1, memory_bytes: 12 * 2 ** 20 } }),
+    entry({ id: "package:Example.Managed_abc:Managed", name: "Managed Agent", source: "packaged", all_in: { kind: "untouched" }, by_policy: true }),
+  ];
+  const fresh = mode === "fresh";
+  return {
+    entries: mode === "empty" ? [] : entries,
+    record: { sign_ins: fresh ? 5 : 1, newest: fresh ? "2026-12-13T08:00:00Z" : "2026-09-22T19:59:27Z", stale: !fresh, recorder: fresh ? "running" : "stopped", unavailable: null },
+    live: true,
+    packaged_unavailable: null,
+    read_at: "2026-12-13T09:00:00Z",
   };
 }

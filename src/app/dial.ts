@@ -4,7 +4,8 @@ import { en } from "../shared/i18n/en";
 import type { DialModel, Seg } from "../shared/ui/Dial";
 import { bucketOf, reportSummary } from "../screens/report/status";
 import { planOutcome } from "../screens/plans/planText";
-import type { HistoryState, Page, Screen } from "./store";
+import { impactSeg, sortEntries } from "../screens/startup/Startup";
+import type { AutostartState, HistoryState, Page, Screen } from "./store";
 
 /** The scan steps, in the order the engine reports them (02 §8). */
 export const SCAN_STEPS = Object.keys(en.scan.steps) as (keyof typeof en.scan.steps)[];
@@ -153,6 +154,25 @@ function historyDial(history: HistoryState): DialModel {
   };
 }
 
+/** Plan 15: one segment per startup app in the list's order, coloured by its impact at sign-in; off is dark. */
+function startupDial(autostart: AutostartState): DialModel {
+  const data = autostart.data;
+  if (!data) return QUIET;
+  if (data.entries.length === 0) {
+    return { layout: "center", tone: "dark", center: { kind: "message", title: en.startup.emptyTitle, meta: en.startup.emptyBody }, label: en.startup.emptyTitle };
+  }
+  const sorted = sortEntries(data.entries);
+  const on = sorted.filter((e) => e.enabled);
+  const unit = en.startup.startOf(sorted.length);
+  return {
+    layout: "side",
+    tone: on.length > 0 ? "ember" : "dark",
+    segs: [...on, ...sorted.filter((e) => !e.enabled)].map(impactSeg),
+    center: { kind: "count", value: String(on.length), unit },
+    label: label(String(on.length), unit),
+  };
+}
+
 function pcDial(scan: ScanResult_Serialize | null): DialModel {
   if (!scan) {
     return { layout: "center", tone: "dark", center: { kind: "message", title: en.profile.notScanned, meta: en.profile.notScannedBody }, label: en.profile.notScanned };
@@ -292,6 +312,7 @@ export function dialOf(
     screen: Screen;
     page: Page;
     history: HistoryState;
+    autostart: AutostartState;
     lastScan: ScanResult_Serialize | null;
     account: AccountStatus_Serialize;
   },
@@ -299,6 +320,7 @@ export function dialOf(
 ): DialModel {
   if (state.page === "account") return accountDial(state.account);
   if (state.page === "history") return historyDial(state.history);
+  if (state.page === "startup") return startupDial(state.autostart);
   if (state.page === "pc") return pcDial(state.lastScan);
   if (state.page === "settings") return offDial("dark", en.settings.title);
   return screenDial(state.screen, scanThisPc);

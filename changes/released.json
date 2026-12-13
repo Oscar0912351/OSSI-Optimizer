@@ -1,6 +1,16 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797193347,
+    "changes": [
+      {
+        "kind": "improved",
+        "text": "In a window that is not maximised, the dial column is narrower so the list gets the room, each change takes one line until you open it, and reports show one main action with quieter links."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797192279,
     "changes": [
       {

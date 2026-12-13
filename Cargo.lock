@@ -2642,6 +2642,7 @@ name = "ossi-engine"
 version = "0.1.0"
 dependencies = [
  "log",
+ "quick-xml",
  "serde",
  "serde_json",
  "specta",

@@ -5,7 +5,8 @@
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands::{
-    account, app, apply, external, measure, plan, reboot, scan, settings, startup, update,
+    account, app, apply, autostart, external, measure, plan, reboot, scan, settings, startup,
+    update,
 };
 use crate::events::{
     AccountChangedEvent, ApplyProgressEvent, ApplyStartedEvent, CloseRequestedEvent,
@@ -34,6 +35,9 @@ pub fn builder() -> Builder<tauri::Wry> {
             apply::run,
             apply::report,
             apply::measure_after,
+            autostart::autostart_list,
+            autostart::autostart_set,
+            autostart::autostart_start_recording,
             reboot::restart_now,
             reboot::set_reopen_after_restart,
             reboot::confirm_run,

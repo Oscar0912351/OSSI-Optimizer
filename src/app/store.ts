@@ -3,6 +3,7 @@ import {
   commands,
   type AccountNotice,
   type AccountStatus_Serialize,
+  type AutostartList_Serialize,
   type ApplyProgress,
   type CommandError,
   type External,
@@ -87,7 +88,7 @@ export type Screen =
   | { name: "report"; os: OsInfo; report: RunReport_Serialize }
   | { name: "failed"; os: OsInfo | null; error: CommandError };
 
-export type Tab = "optimize" | "history" | "pc" | "settings";
+export type Tab = "optimize" | "startup" | "history" | "pc" | "settings";
 /** What the stage shows: a tab, or the sign-in screen over it (plan 11 §1). */
 export type Page = Tab | "account";
 
@@ -100,6 +101,17 @@ export interface HistoryState {
   error: CommandError | null;
   /** A run opened from the list. `report` is null while it loads. */
   open: { id: string; report: RunReport_Serialize | null; error: CommandError | null } | null;
+}
+
+/** The Startup tab (plan 15): the list, and what is being written. */
+export interface AutostartState {
+  data: AutostartList_Serialize | null;
+  error: CommandError | null;
+  loading: boolean;
+  /** Apps whose switch is being written; shown only once read back. */
+  pending: string[];
+  /** The Diagnostic Policy Service is being started (15 §10 F2). */
+  starting: boolean;
 }
 
 /** Dialogs over the screen; Esc closes the ones that may close (07 §6). */
@@ -120,6 +132,7 @@ interface Flow {
   screen: Screen;
   tab: Tab;
   history: HistoryState;
+  autostart: AutostartState;
   /** The newest scan of this session, for the This PC page (07b §10). */
   lastScan: ScanResult_Serialize | null;
   /** What the UI shows about each tweak, from the engine's catalogue. */
@@ -207,6 +220,9 @@ interface Flow {
   showWaitingReport: () => Promise<void>;
   openTab: (tab: Tab) => Promise<void>;
   loadHistory: () => Promise<void>;
+  loadAutostart: () => Promise<void>;
+  setAutostart: (id: string, enabled: boolean) => Promise<void>;
+  startRecording: () => Promise<void>;
   openHistoryRun: (id: string) => Promise<void>;
   closeHistoryRun: () => void;
   askUndo: (run: string | null) => Promise<void>;
@@ -438,6 +454,7 @@ export const useFlow = create<Flow>((set, get) => {
     screen: { name: "booting" },
     tab: "optimize",
     history: { data: null, error: null, open: null },
+    autostart: { data: null, error: null, loading: false, pending: [], starting: false },
     lastScan: null,
     catalog: {},
     overlay: null,
@@ -886,9 +903,60 @@ export const useFlow = create<Flow>((set, get) => {
     openTab: async (tab) => {
       set({ tab, overlay: null, accountOpen: false });
       if (tab === "settings") await get().loadExcluded();
+      if (tab === "startup") await get().loadAutostart();
       if (tab === "history") {
         set({ history: { ...get().history, open: null } });
         await get().loadHistory();
+      }
+    },
+
+    loadAutostart: async () => {
+      if (get().autostart.loading) return;
+      set({ autostart: { ...get().autostart, loading: true, error: null } });
+      try {
+        const data = await commands.autostartList();
+        set({ autostart: { ...get().autostart, data, loading: false } });
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("startup apps could not be read", commandError);
+        set({ autostart: { ...get().autostart, error: commandError, loading: false } });
+      }
+    },
+
+    setAutostart: async (id, enabled) => {
+      const state = get().autostart;
+      const entry = state.data?.entries.find((e) => e.id === id);
+      if (!entry || state.pending.includes(id)) return;
+      set({ autostart: { ...state, pending: [...state.pending, id] } });
+      const done = (update: (data: AutostartList_Serialize) => AutostartList_Serialize) => {
+        const now = get().autostart;
+        set({ autostart: { ...now, data: now.data ? update(now.data) : now.data, pending: now.pending.filter((p) => p !== id) } });
+      };
+      try {
+        const confirmed = await commands.autostartSet(id, enabled);
+        done((data) => ({ ...data, entries: data.entries.map((e) => (e.id === id ? { ...e, enabled: confirmed } : e)) }));
+        // All in reads startup apps, so a plan on screen no longer matches Windows.
+        markPlanStale();
+        get().pushToast(confirmed ? en.startup.turnedOn(entry.name) : en.startup.turnedOff(entry.name));
+      } catch (error) {
+        console.error("startup app could not be changed", id, asCommandError(error));
+        done((data) => data);
+        get().pushToast(en.startup.failed(entry.name));
+      }
+    },
+
+    startRecording: async () => {
+      if (get().autostart.starting) return;
+      set({ autostart: { ...get().autostart, starting: true } });
+      try {
+        const recorder = await commands.autostartStartRecording();
+        const now = get().autostart;
+        set({ autostart: { ...now, starting: false, data: now.data ? { ...now.data, record: { ...now.data.record, recorder } } : now.data } });
+        get().pushToast(recorder === "running" ? en.startup.record.started : en.startup.record.startFailed);
+      } catch (error) {
+        console.error("the recorder could not be started", asCommandError(error));
+        set({ autostart: { ...get().autostart, starting: false } });
+        get().pushToast(en.startup.record.startFailed);
       }
     },
 

@@ -9,6 +9,7 @@ import { App } from "../../src/app/App";
 import { useFlow } from "../../src/app/store";
 import {
   ANON_SCAN,
+  buildAutostartList,
   CATALOG_INFO,
   FOUR_OFFERED_ITEMS,
   OS_INFO,
@@ -96,6 +97,10 @@ const faults: Faults = {
   measureMode: (params.get("measureMode") ?? "ok") as MeasureMode,
   failAfterOnce: params.get("failAfterOnce") === "1",
 };
+
+const autostartMode = params.get("autostart") ?? "stale";
+const autostart = buildAutostartList(autostartMode);
+let failAutostartSet = params.get("failAutostartSet") === "1";
 
 let scanCount = persisted?.scanCount ?? 0;
 let currentScanId = persisted?.currentScanId ?? SCAN_ID;
@@ -391,6 +396,23 @@ mockIPC(
         return lastRun
           ? { runs: [buildRunSummary(lastRun)], owned: { [lastRun.id]: buildReport(lastRun).owned } }
           : { runs: [], owned: {} };
+      case "autostart_list":
+        if (autostartMode === "error") return commandError({ kind: "autostart", error: { error: "other_user" } });
+        return structuredClone(autostart);
+      case "autostart_set": {
+        const { id, enabled } = args as { id: string; enabled: boolean };
+        if (failAutostartSet) {
+          failAutostartSet = false;
+          return commandError({ kind: "autostart", error: { error: "not_verified", id } });
+        }
+        const found = autostart.entries.find((e) => e.id === id);
+        if (!found) return commandError({ kind: "autostart", error: { error: "not_found", id } });
+        found.enabled = enabled;
+        return enabled;
+      }
+      case "autostart_start_recording":
+        autostart.record.recorder = "running";
+        return "running";
       case "update_status": {
         const state = params.get("update") ?? "up_to_date";
         if (state === "ready") return ready;

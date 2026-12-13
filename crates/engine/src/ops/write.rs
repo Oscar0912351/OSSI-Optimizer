@@ -97,7 +97,7 @@ fn guid(text: &str) -> Result<GUID, OpFailure> {
 
 /// The 12 bytes Windows keeps for a startup app turned off in Settings: an
 /// odd first byte and the time it was turned off (05 §13, A25).
-fn disabled_now() -> Vec<u8> {
+pub(crate) fn disabled_now() -> Vec<u8> {
     // SAFETY: plain output value.
     let now = unsafe { GetSystemTimeAsFileTime() };
     let mut bytes = vec![3, 0, 0, 0];

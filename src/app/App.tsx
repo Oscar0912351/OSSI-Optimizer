@@ -20,6 +20,7 @@ import { After } from "../screens/scanning/After";
 import { Measuring } from "../screens/scanning/Measuring";
 import { Scanning } from "../screens/scanning/Scanning";
 import { Settings } from "../screens/settings/Settings";
+import { Startup } from "../screens/startup/Startup";
 import { WhatsNewHost } from "../screens/settings/WhatsNew";
 import { Waiting } from "../screens/waiting/Waiting";
 import { dialOf } from "./dial";
@@ -42,7 +43,7 @@ function listenAll(listeners: Promise<() => void>[]) {
 }
 
 /** 07 §4: nothing but the countdown changes while a measurement runs. */
-const KEYS: Record<string, Tab> = { "1": "optimize", "2": "history", "3": "pc", "4": "settings", ",": "settings" };
+const KEYS: Record<string, Tab> = { "1": "optimize", "2": "startup", "3": "history", "4": "pc", "5": "settings", ",": "settings" };
 /** A little longer than `--d-move`, so the glide always finishes. */
 const MOVE_MS = 460;
 
@@ -52,6 +53,7 @@ export function App() {
   const screen = useFlow((s) => s.screen);
   const tab = useFlow((s) => s.tab);
   const history = useFlow((s) => s.history);
+  const autostart = useFlow((s) => s.autostart);
   const lastScan = useFlow((s) => s.lastScan);
   const closeRequested = useFlow((s) => s.closeRequested);
   const openTab = useFlow((s) => s.openTab);
@@ -61,8 +63,8 @@ export function App() {
   const still = (screen.name === "measuring" || screen.name === "after") && screen.issue === null;
   const page: Page = busy ? "optimize" : accountOpen ? "account" : tab;
   const dial = useMemo(
-    () => dialOf({ screen, page, history, lastScan, account }, scanThisPc),
-    [screen, page, history, lastScan, account],
+    () => dialOf({ screen, page, history, autostart, lastScan, account }, scanThisPc),
+    [screen, page, history, autostart, lastScan, account],
   );
 
   // The dial glides when it changes place, but follows a window resize at once.
@@ -98,7 +100,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    // 07 §6: Ctrl+1, 2 and 3 switch pages, Esc closes what may close.
+    // 07 §6: Ctrl+1 to 5 switch pages, Esc closes what may close.
     const onKey = (event: KeyboardEvent) => {
       const flow = useFlow.getState();
       if (flow.updateNotesOpen) return;
@@ -131,7 +133,7 @@ export function App() {
           <i className="g2" />
         </div>
         <Dial model={dial} />
-        {page === "account" ? <SignIn /> : page === "history" ? <History /> : page === "pc" ? <ThisPc scan={lastScan} /> : page === "settings" ? <Settings /> : <ScreenView screen={screen} />}
+        {page === "account" ? <SignIn /> : page === "startup" ? <Startup /> : page === "history" ? <History /> : page === "pc" ? <ThisPc scan={lastScan} /> : page === "settings" ? <Settings /> : <ScreenView screen={screen} />}
       </div>
       <OverlayView />
       {page === "settings" && !closeRequested && <WhatsNewHost />}

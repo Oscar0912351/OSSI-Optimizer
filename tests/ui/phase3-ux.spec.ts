@@ -249,7 +249,7 @@ for (const size of [
   });
 }
 
-test("Task 13: composited text contrast passes WCAG AA across Plans, ConfirmAllIn, Report, History and This PC at 900x600", async ({ page }) => {
+test("Task 13: composited text contrast passes WCAG AA across Plans, ConfirmAllIn, Report, History, This PC and Startup at 900x600", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
 
   // 1. Plans + ConfirmAllIn
@@ -295,4 +295,12 @@ test("Task 13: composited text contrast passes WCAG AA across Plans, ConfirmAllI
     y: document.documentElement.scrollHeight > window.innerHeight,
   }));
   expect(reportOverflow).toEqual({ x: false, y: false });
+
+  // 4. Startup, with one app open and one turned off despite All in keeping it
+  await openHarness(page);
+  await page.getByRole("button", { name: "Startup" }).click();
+  await page.getByRole("button", { name: "Chat App", exact: true }).click();
+  await page.locator(".sheet .row").filter({ hasText: "Device Tray" }).getByRole("switch").click();
+  await expect(page.getByText("Device Tray no longer starts with Windows")).toBeVisible();
+  expect(await checkCompositedContrast(page)).toEqual([]);
 });

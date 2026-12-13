@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand, ValueEnum};
 use log::{Level, Log, Metadata, Record};
 use ossi_engine::apply;
+use ossi_engine::autostart;
 use ossi_engine::catalog::Catalog;
 use ossi_engine::measure::{self, Cancel, Comparison, Measurement, Phase};
 use ossi_engine::ops::{SystemOps, SystemReader, WindowsRestorePoints};
@@ -133,6 +134,24 @@ enum Command {
         /// Everything the app owns, newest run first.
         #[arg(long)]
         all: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        compact: bool,
+    },
+    /// List the apps that start at sign-in with what Windows recorded they
+    /// cost and what they use now (read-only, 15). The record needs
+    /// elevation. `--set` turns one on or off: elevation and `--yes`.
+    Autostart {
+        /// The app's id from the list.
+        #[arg(long, requires = "yes")]
+        set: Option<String>,
+        /// With `--set`: turn it on instead of off.
+        #[arg(long, requires = "set")]
+        on: bool,
+        /// Start the Diagnostic Policy Service, which records sign-ins.
+        #[arg(long, conflicts_with = "set", requires = "yes")]
+        start_recording: bool,
         #[arg(long)]
         yes: bool,
         #[arg(long)]
@@ -728,6 +747,30 @@ fn run_history(run: Option<&str>, compact: bool) -> ExitCode {
     }
 }
 
+fn run_autostart(set: Option<&str>, on: bool, start_recording: bool, compact: bool) -> ExitCode {
+    let _com = ComScope::enter();
+    if start_recording {
+        return match autostart::start_recording() {
+            Ok(state) => print_json(&state, compact),
+            Err(error) => fail(&error, &error, compact),
+        };
+    }
+    if let Some(id) = set {
+        let store = match Store::system() {
+            Ok(store) => store,
+            Err(error) => return fail(&error, &error, compact),
+        };
+        return match autostart::set_enabled(&store, id, on) {
+            Ok(enabled) => print_json(&enabled, compact),
+            Err(error) => fail(&error, &error, compact),
+        };
+    }
+    match autostart::list() {
+        Ok(list) => print_json(&list, compact),
+        Err(error) => fail(&error, &error, compact),
+    }
+}
+
 struct StderrLog {
     level: Level,
 }
@@ -841,6 +884,13 @@ fn main() -> ExitCode {
             yes,
             compact,
         } => run_undo(run.as_deref(), only, force, yes, compact),
+        Command::Autostart {
+            set,
+            on,
+            start_recording,
+            yes: _,
+            compact,
+        } => run_autostart(set.as_deref(), on, start_recording, compact),
         Command::History { run, compact } => run_history(run.as_deref(), compact),
         Command::Measure {
             phase,

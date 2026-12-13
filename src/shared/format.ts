@@ -42,6 +42,14 @@ export function storageSize(bytes: number): string {
   return bytes >= 1e12 ? `${oneDecimal.format(bytes / 1e12)} TB` : `${integer.format(bytes / 1e9)} GB`;
 }
 
+/** An app's memory or disk use in binary units, as Task Manager shows it: `570 MB`, `1.2 GB`, `48 KB`. */
+export function appSize(bytes: number): string {
+  if (bytes >= 2 ** 30) return `${oneDecimal.format(bytes / 2 ** 30)} GB`;
+  if (bytes >= 10 * 2 ** 20) return `${integer.format(bytes / 2 ** 20)} MB`;
+  if (bytes >= 2 ** 20) return `${oneDecimal.format(bytes / 2 ** 20)} MB`;
+  return `${integer.format(Math.max(0, bytes) / 1024)} KB`;
+}
+
 /** Binary gigabytes, as memory is sold. */
 export function memorySize(bytes: number): string {
   return `${integer.format(bytes / 2 ** 30)} GB`;

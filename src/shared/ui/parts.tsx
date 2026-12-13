@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { CommandError } from "../bindings";
+import type { AutostartError, CommandError } from "../bindings";
 import { en } from "../i18n/en";
 import type { Seg } from "./Dial";
 
@@ -128,6 +128,22 @@ export function Segmented<T extends string>({
   );
 }
 
+function autostartText(error: AutostartError): string {
+  switch (error.error) {
+    case "store":
+      return error.store.error === "busy" ? en.blocked.busy : JSON.stringify(error.store);
+    case "unreadable":
+      return JSON.stringify(error.reason);
+    case "write":
+    case "recorder":
+      return error.message;
+    case "other_user":
+      return en.startup.otherUser;
+    default:
+      return JSON.stringify(error);
+  }
+}
+
 /** The engine's own error text, for support; the title stays plain English. */
 export function errorText(error: CommandError): string {
   switch (error.kind) {
@@ -144,6 +160,8 @@ export function errorText(error: CommandError): string {
       if (error.error.error === "invalid_exclusion") return en.plans.invalidExclusion(error.error.id);
       if (error.error.error === "store" && error.error.store.error === "busy") return en.blocked.busy;
       return JSON.stringify(error.error);
+    case "autostart":
+      return autostartText(error.error);
     case "scan":
     case "measure":
     case "restart":

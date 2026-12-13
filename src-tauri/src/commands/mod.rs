@@ -1,6 +1,7 @@
 pub mod account;
 pub mod app;
 pub mod apply;
+pub mod autostart;
 pub mod external;
 pub mod measure;
 pub mod plan;

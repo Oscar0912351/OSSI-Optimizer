@@ -88,6 +88,21 @@ export const commands = {
 	 */
 	measureAfter: (run: string, options?: InvokeOptions) => __TAURI_INVOKE<RunReport_Serialize | null>("measure_after", { run }, options),
 	/**
+	 *  Every app that starts at sign-in, with what Windows recorded it cost and
+	 *  what it uses now (15). Reads only.
+	 */
+	autostartList: (options?: InvokeOptions) => __TAURI_INVOKE<AutostartList_Serialize>("autostart_list", undefined, options),
+	/**
+	 *  Turns one app on or off for the next sign-in and returns the state read
+	 *  back (15 §6). Never while another task runs.
+	 */
+	autostartSet: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("autostart_set", { id, enabled }, options),
+	/**
+	 *  Starts the Diagnostic Policy Service, which records the next sign-in
+	 *  (15 §10 F2).
+	 */
+	autostartStartRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecorderState>("autostart_start_recording", undefined, options),
+	/**
 	 *  Restarts Windows without forcing programs to close (05 §8.1). Only
 	 *  after the user's click.
 	 */
@@ -227,6 +242,11 @@ export type AccountStatus_Serialize = { state: "guest" } |
  */
 { state: "signed_in"; handle: string; display_name: string | null; avatar: string | null; offline: boolean } | { state: "unavailable"; reason: UnavailableReason };
 
+/**  What All in does with the app. */
+export type AllIn = { kind: "turns_off" } | { kind: "keeps"; reason: KeptReason } | 
+/**  Packaged apps' startup tasks are not in the catalogue. */
+{ kind: "untouched" };
+
 export type AntivirusProduct = {
 	name: string,
 	enabled: boolean,
@@ -284,6 +304,79 @@ export type AppsInfo = {
 };
 
 export type Arch = "x64" | "arm64" | "x86" | "other";
+
+export type AutostartEntry = AutostartEntry_Serialize | AutostartEntry_Deserialize;
+
+export type AutostartEntry_Deserialize = {
+	/**  `<location>:<name>` as in the catalogue, or `package:<family>:<task>`. */
+	id: string,
+	name: string,
+	/**  The verified signer, or the package's publisher. */
+	publisher?: string | null,
+	source: AutostartSource,
+	/**  The program it starts, when it could be resolved. */
+	program?: string | null,
+	enabled: boolean,
+	/**  Set by policy; the switch cannot change it. */
+	by_policy: boolean,
+	all_in: AllIn,
+	/**  `None`: Windows has no record of it at sign-in ("Not measured"). */
+	at_sign_in?: SignInImpact | null,
+	/**
+	 *  `None`: not running now (or the processes could not be read, see
+	 *  `AutostartList::live`).
+	 */
+	now?: RunningNow | null,
+};
+
+export type AutostartEntry_Serialize = {
+	/**  `<location>:<name>` as in the catalogue, or `package:<family>:<task>`. */
+	id: string,
+	name: string,
+	/**  The verified signer, or the package's publisher. */
+	publisher: string | null,
+	source: AutostartSource,
+	/**  The program it starts, when it could be resolved. */
+	program: string | null,
+	enabled: boolean,
+	/**  Set by policy; the switch cannot change it. */
+	by_policy: boolean,
+	all_in: AllIn,
+	/**  `None`: Windows has no record of it at sign-in ("Not measured"). */
+	at_sign_in: SignInImpact | null,
+	/**
+	 *  `None`: not running now (or the processes could not be read, see
+	 *  `AutostartList::live`).
+	 */
+	now: RunningNow | null,
+};
+
+export type AutostartError = { error: "unreadable"; reason: UnknownReason } | { error: "other_user" } | { error: "not_found"; id: string } | { error: "by_policy"; id: string } | { error: "write"; id: string; message: string } | { error: "not_verified"; id: string } | { error: "store"; store: StoreError } | { error: "recorder_disabled" } | { error: "recorder"; message: string };
+
+export type AutostartList = AutostartList_Serialize | AutostartList_Deserialize;
+
+export type AutostartList_Deserialize = {
+	entries: AutostartEntry_Deserialize[],
+	record: StartupRecord_Deserialize,
+	/**  Whether the running processes could be read. */
+	live: boolean,
+	/**  Why packaged apps could not be read, when they could not. */
+	packaged_unavailable?: UnknownReason | null,
+	read_at: string,
+};
+
+export type AutostartList_Serialize = {
+	entries: AutostartEntry_Serialize[],
+	record: StartupRecord_Serialize,
+	/**  Whether the running processes could be read. */
+	live: boolean,
+	/**  Why packaged apps could not be read, when they could not. */
+	packaged_unavailable: UnknownReason | null,
+	read_at: string,
+};
+
+/**  Where an app is started from. */
+export type AutostartSource = "run_user" | "run_machine" | "run_machine32" | "folder_user" | "folder_common" | "packaged";
 
 /**
  *  Something on the machine that stops a tweak until the user acts
@@ -359,7 +452,7 @@ export type CloseRequestedEvent = null;
  *  What a command returns when it fails. The engine's own errors keep
  *  their shape, so the UI can tell them apart.
  */
-export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | 
+export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | { kind: "autostart"; error: AutostartError } | 
 /**  Plans and apply need a scan first. */
 { kind: "no_scan" } | 
 /**  Another scan, apply, undo or confirmation runs. */
@@ -643,6 +736,9 @@ export type History_Serialize = {
  */
 export type Hive = "machine" | "user";
 
+/**  Task Manager's three levels. */
+export type Impact = "low" | "medium" | "high";
+
 /**
  *  05 §7.2. `Pending` and `Writing` only exist while the run is going:
  *  `Writing` with a snapshot is what cleanup after an interruption looks for
@@ -659,6 +755,19 @@ export type ItemStatus = "pending" | "writing" | "applied" | "pending_reboot" | 
  *  for example VBS still runs (05 §7.2, `effective_when`).
  */
 "not_effective";
+
+/**  Why All in never turns an app off (04 §9). */
+export type KeptReason = 
+/**  No valid signature, so it cannot be recognised. */
+"unsigned" | 
+/**  Signed by Windows or in the Windows folder. */
+"windows" | 
+/**  A registered security product. */
+"security" | 
+/**  From the publisher of a sound, display or input driver. */
+"driver" | 
+/**  Belongs to a service or kernel driver: anti-cheat, VPN, device software. */
+"service";
 
 export type LatestBuild = {
 	version: string,
@@ -1114,6 +1223,11 @@ export type RebootReason =
 /**  Files queued to be replaced at the next start. */
 "file_renames";
 
+/**  The state of the service that records sign-ins. */
+export type RecorderState = "running" | 
+/**  Stopped, but may be started (automatic or manual start). */
+"stopped" | "disabled" | "missing" | "unknown";
+
 export type ReleaseChange = {
 	kind: ChangeKind,
 	text: string,
@@ -1368,6 +1482,13 @@ export type Run_Serialize = {
 	reopen: Reopen_Serialize | null,
 };
 
+/**  The app's processes running now. */
+export type RunningNow = {
+	processes: number,
+	/**  Private working set, as Task Manager's Memory column. */
+	memory_bytes: number,
+};
+
 export type ScanError = 
 /**  The machine is not supported; nothing else was scanned (02 §2). */
 { error: "unsupported"; reasons: Unsupported[] } | 
@@ -1462,6 +1583,18 @@ export type SignInError =
 /**  Nothing is waiting any more: start again. */
 "expired" | "offline" | "failed";
 
+/**
+ *  An app's impact at sign-in: the average over the recorded sign-ins it
+ *  ran in.
+ */
+export type SignInImpact = {
+	cpu_ms: number,
+	disk_bytes: number,
+	level: Impact,
+	/**  How many of the recorded sign-ins it ran in. */
+	sign_ins: number,
+};
+
 /**  Where a password sign-in stands after each call. */
 export type SignInStep = SignInStep_Serialize | SignInStep_Deserialize;
 
@@ -1553,6 +1686,31 @@ export type StartupEntry_Serialize = {
 };
 
 export type StartupLocation = "run_user" | "run_machine" | "run_machine32" | "folder_user" | "folder_common";
+
+/**  Windows' own record of the sign-ins. */
+export type StartupRecord = StartupRecord_Serialize | StartupRecord_Deserialize;
+
+/**  Windows' own record of the sign-ins. */
+export type StartupRecord_Deserialize = {
+	sign_ins: number,
+	newest: string | null,
+	/**  The newest record is older than this start of Windows. */
+	stale: boolean,
+	recorder: RecorderState,
+	/**  Why the record could not be read at all. */
+	unavailable?: UnknownReason | null,
+};
+
+/**  Windows' own record of the sign-ins. */
+export type StartupRecord_Serialize = {
+	sign_ins: number,
+	newest: string | null,
+	/**  The newest record is older than this start of Windows. */
+	stale: boolean,
+	recorder: RecorderState,
+	/**  Why the record could not be read at all. */
+	unavailable: UnknownReason | null,
+};
 
 /**  Where the app starts. Every state but `Ready` is a screen of its own. */
 export type Startup_Deserialize = 

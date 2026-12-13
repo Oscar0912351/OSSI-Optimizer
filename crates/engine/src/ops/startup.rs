@@ -39,6 +39,28 @@ pub(super) const APPROVED: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 
+/// Why All in never turns an entry off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Unsigned,
+    Windows,
+    Security,
+    Driver,
+    Service,
+}
+
+impl Kept {
+    fn text(self) -> &'static str {
+        match self {
+            Kept::Unsigned => "no valid signature",
+            Kept::Windows => "part of Windows",
+            Kept::Security => "a security product",
+            Kept::Driver => "from the publisher of a sound, display or input driver",
+            Kept::Service => "belongs to a service or driver",
+        }
+    }
+}
+
 /// What makes an entry one that is never turned off.
 struct Exceptions {
     windows_dir: String,
@@ -193,33 +215,33 @@ impl Exceptions {
     }
 
     /// Why an entry is never offered, or `None` when it is.
-    fn kept_because(&self, program: Option<&str>, publisher: Option<&str>) -> Option<&'static str> {
+    fn kept_because(&self, program: Option<&str>, publisher: Option<&str>) -> Option<Kept> {
+        if let Some(program) = program.map(lower) {
+            if program.starts_with(&self.windows_dir) {
+                return Some(Kept::Windows);
+            }
+            if self.security_dirs.iter().any(|d| program.starts_with(d)) {
+                return Some(Kept::Security);
+            }
+            if self.service_dirs.iter().any(|d| program.starts_with(d)) {
+                return Some(Kept::Service);
+            }
+        }
         // Without a valid signature the program cannot be recognised, so it
         // is never offered (A25, see DECISIONS fase 4).
         let Some(publisher) = publisher else {
-            return Some("no valid signature");
+            return Some(Kept::Unsigned);
         };
         if publisher == "Microsoft Windows" {
-            return Some("part of Windows");
-        }
-        if let Some(program) = program.map(lower) {
-            if program.starts_with(&self.windows_dir) {
-                return Some("in the Windows folder");
-            }
-            if self.security_dirs.iter().any(|d| program.starts_with(d)) {
-                return Some("a security product");
-            }
-            if self.service_dirs.iter().any(|d| program.starts_with(d)) {
-                return Some("in the folder of a service or driver");
-            }
+            return Some(Kept::Windows);
         }
         let publisher = company(publisher);
         if self.driver_publishers.contains(&publisher) {
-            return Some("from the publisher of a sound, display or input driver");
+            return Some(Kept::Driver);
         }
         self.service_publishers
             .contains(&publisher)
-            .then_some("from the publisher of a service or driver")
+            .then_some(Kept::Service)
     }
 }
 
@@ -324,6 +346,18 @@ fn approvals(source: &Source) -> Vec<(String, RegValue)> {
         .unwrap_or_default()
 }
 
+/// One startup app as Windows lists it, also those All in never turns off
+/// (the Startup tab, 15 §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) entry: StartupEntry,
+    /// The program the entry starts, when it can be resolved.
+    pub(crate) program: Option<String>,
+    pub(crate) enabled: bool,
+    /// Why All in never turns it off (04 §9), or `None` when it may.
+    pub(crate) kept: Option<Kept>,
+}
+
 fn entry(
     source: &Source,
     approvals: &[(String, RegValue)],
@@ -331,32 +365,27 @@ fn entry(
     display: &str,
     program: Option<String>,
     exceptions: &Exceptions,
-) -> Option<OpRead> {
+) -> Listed {
     let publisher = program
         .as_deref()
         .filter(|p| Path::new(p).is_file())
         .and_then(signature::signer);
-    if let Some(why) = exceptions.kept_because(program.as_deref(), publisher.as_deref()) {
-        log::info!(
-            "scan: startup app {display} ({}) is never offered: {why}",
-            publisher.as_deref().unwrap_or("unsigned")
-        );
-        return None;
-    }
+    let kept = exceptions.kept_because(program.as_deref(), publisher.as_deref());
     let state = approvals
         .iter()
         .find(|(value, _)| value.eq_ignore_ascii_case(name))
         .map(|(_, v)| v);
-    Some(OpRead {
-        target: Target::StartupEntry(StartupEntry {
+    Listed {
+        entry: StartupEntry {
             id: format!("{}:{name}", source.location.code()),
             name: display.to_owned(),
             location: source.location,
             publisher,
-        }),
-        current: OpValue::Bool(approved(state)),
-        default: None,
-    })
+        },
+        program,
+        enabled: approved(state),
+        kept,
+    }
 }
 
 fn run_entries(
@@ -364,7 +393,7 @@ fn run_entries(
     key: &str,
     source: &Source,
     exceptions: &Exceptions,
-) -> ProbeResult<Vec<OpRead>> {
+) -> ProbeResult<Vec<Listed>> {
     let approvals = approvals(source);
     let values = registry::values(root, key)?.unwrap_or_default();
     Ok(values
@@ -375,19 +404,33 @@ fn run_entries(
                 RegValue::ExpandString(c) => shell::expand(&c),
                 _ => return None,
             };
-            entry(
+            Some(entry(
                 source,
                 &approvals,
                 &name,
                 &name,
                 program(&command),
                 exceptions,
-            )
+            ))
         })
         .collect())
 }
 
-fn folder_entries(folder: &str, source: &Source, exceptions: &Exceptions) -> Vec<OpRead> {
+/// The program a file in a Startup folder starts: a shortcut's target, or
+/// the file itself.
+fn folder_program(path: &Path) -> Option<String> {
+    let full = path.to_str()?.to_owned();
+    let is_link = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    if is_link {
+        shell::link_target(&full).ok().flatten()
+    } else {
+        Some(full)
+    }
+}
+
+fn folder_entries(folder: &str, source: &Source, exceptions: &Exceptions) -> Vec<Listed> {
     let approvals = approvals(source);
     let Ok(files) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -400,83 +443,123 @@ fn folder_entries(folder: &str, source: &Source, exceptions: &Exceptions) -> Vec
             if name.eq_ignore_ascii_case("desktop.ini") || !path.is_file() {
                 return None;
             }
-            let full = path.to_str()?.to_owned();
-            let is_link = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-            let target = if is_link {
-                shell::link_target(&full).ok().flatten()
-            } else {
-                Some(full)
-            };
             let display = path.file_stem()?.to_str()?.to_owned();
-            entry(source, &approvals, &name, &display, target, exceptions)
+            Some(entry(
+                source,
+                &approvals,
+                &name,
+                &display,
+                folder_program(&path),
+                exceptions,
+            ))
         })
         .collect()
 }
 
-/// Every startup entry the user may turn off, sorted by id.
-pub(crate) fn read(user: &InteractiveUser, wmi: Option<&Wmi>) -> ProbeResult<Vec<OpRead>> {
+/// The `StartupApproved` key and root an entry's state is kept under, for
+/// the interactive user `sid`.
+pub(crate) fn approved_key(location: StartupLocation, sid: &str) -> (HKEY, String) {
+    let kind = match location {
+        StartupLocation::RunUser | StartupLocation::RunMachine => "Run",
+        StartupLocation::RunMachine32 => "Run32",
+        StartupLocation::FolderUser | StartupLocation::FolderCommon => "StartupFolder",
+    };
+    match location {
+        StartupLocation::RunUser | StartupLocation::FolderUser => {
+            (HKEY_USERS, format!(r"{sid}\{APPROVED}\{kind}"))
+        }
+        _ => (HKEY_LOCAL_MACHINE, format!(r"{APPROVED}\{kind}")),
+    }
+}
+
+/// Whether the entry `name` is still in its Run key or Startup folder.
+pub(crate) fn exists(location: StartupLocation, name: &str, sid: &str) -> ProbeResult<bool> {
+    let run = |root, key: String| -> ProbeResult<bool> {
+        Ok(registry::read_value(root, &key, name)?.is_some())
+    };
+    match location {
+        StartupLocation::RunUser => run(HKEY_USERS, format!(r"{sid}\{RUN}")),
+        StartupLocation::RunMachine => run(HKEY_LOCAL_MACHINE, RUN.to_owned()),
+        StartupLocation::RunMachine32 => run(HKEY_LOCAL_MACHINE, RUN32.to_owned()),
+        StartupLocation::FolderUser | StartupLocation::FolderCommon => {
+            let folder = shell::known_folder(if location == StartupLocation::FolderUser {
+                &FOLDERID_Startup
+            } else {
+                &FOLDERID_CommonStartup
+            })?;
+            Ok(Path::new(&folder).join(name).is_file())
+        }
+    }
+}
+
+/// Every startup app Windows lists for the interactive user, sorted by id,
+/// with the reason All in never turns it off.
+pub(crate) fn list(user: &InteractiveUser, wmi: Option<&Wmi>) -> ProbeResult<Vec<Listed>> {
     let exceptions = Exceptions::read(wmi);
-    let user_approved = |kind: &str| format!(r"{}\{APPROVED}\{kind}", user.sid);
-    let machine_approved = |kind: &str| format!(r"{APPROVED}\{kind}");
-    let source = |location, root, key: String| Source {
-        location,
-        approved_root: root,
-        approved_key: key,
+    let source = |location| {
+        let (approved_root, approved_key) = approved_key(location, &user.sid);
+        Source {
+            location,
+            approved_root,
+            approved_key,
+        }
     };
 
-    let mut reads = run_entries(
+    let mut listed = run_entries(
         HKEY_USERS,
         &format!(r"{}\{RUN}", user.sid),
-        &source(StartupLocation::RunUser, HKEY_USERS, user_approved("Run")),
+        &source(StartupLocation::RunUser),
         &exceptions,
     )?;
-    reads.extend(run_entries(
+    listed.extend(run_entries(
         HKEY_LOCAL_MACHINE,
         RUN,
-        &source(
-            StartupLocation::RunMachine,
-            HKEY_LOCAL_MACHINE,
-            machine_approved("Run"),
-        ),
+        &source(StartupLocation::RunMachine),
         &exceptions,
     )?);
-    reads.extend(run_entries(
+    listed.extend(run_entries(
         HKEY_LOCAL_MACHINE,
         RUN32,
-        &source(
-            StartupLocation::RunMachine32,
-            HKEY_LOCAL_MACHINE,
-            machine_approved("Run32"),
-        ),
+        &source(StartupLocation::RunMachine32),
         &exceptions,
     )?);
     let user_folder = shell::known_folder(&FOLDERID_Startup)?;
-    reads.extend(folder_entries(
+    listed.extend(folder_entries(
         &user_folder,
-        &source(
-            StartupLocation::FolderUser,
-            HKEY_USERS,
-            user_approved("StartupFolder"),
-        ),
+        &source(StartupLocation::FolderUser),
         &exceptions,
     ));
     let common_folder = shell::known_folder(&FOLDERID_CommonStartup)?;
-    reads.extend(folder_entries(
+    listed.extend(folder_entries(
         &common_folder,
-        &source(
-            StartupLocation::FolderCommon,
-            HKEY_LOCAL_MACHINE,
-            machine_approved("StartupFolder"),
-        ),
+        &source(StartupLocation::FolderCommon),
         &exceptions,
     ));
-    reads.sort_by(|a, b| match (&a.target, &b.target) {
-        (Target::StartupEntry(a), Target::StartupEntry(b)) => a.id.cmp(&b.id),
-        _ => std::cmp::Ordering::Equal,
-    });
-    Ok(reads)
+    listed.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
+    Ok(listed)
+}
+
+/// Every startup entry the user may turn off, sorted by id.
+pub(crate) fn read(user: &InteractiveUser, wmi: Option<&Wmi>) -> ProbeResult<Vec<OpRead>> {
+    Ok(list(user, wmi)?
+        .into_iter()
+        .filter_map(|listed| {
+            if let Some(why) = listed.kept {
+                log::info!(
+                    "scan: startup app {} ({}) is never offered: {}",
+                    listed.entry.name,
+                    listed.entry.publisher.as_deref().unwrap_or("unsigned"),
+                    why.text()
+                );
+                return None;
+            }
+            Some(OpRead {
+                target: Target::StartupEntry(listed.entry),
+                current: OpValue::Bool(listed.enabled),
+                default: None,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
