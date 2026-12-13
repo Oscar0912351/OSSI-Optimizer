@@ -148,6 +148,19 @@ const WINDOWS_UPDATE_TASKS: [&str; 3] = [
     "/microsoft/windows/updateorchestrator/",
     "/microsoft/windows/waasmedic/",
 ];
+/// Services no tweak may turn off: Windows Update's (B8), Edge's updater
+/// (08 §6.1) and Defender's own (B28: nothing of Defender is stopped).
+const WINDOWS_UPDATE_SERVICES: [&str; 5] = ["wuauserv", "usosvc", "waasmedicsvc", "bits", "dosvc"];
+const PROTECTED_SERVICES: [&str; 8] = [
+    "edgeupdate",
+    "edgeupdatem",
+    "microsoftedgeelevationservice",
+    "windefend",
+    "wdnissvc",
+    "sense",
+    "mdcoresvc",
+    "securityhealthservice",
+];
 const PROTECTED_KEYS: [&str; 4] = [
     "edgeupdate",
     "edgewebview",
@@ -187,6 +200,16 @@ fn protected(op: &Operation) -> Option<Rule> {
         }
         Operation::AppPackage { family, .. } if normal(family).contains("webview") => {
             Some(Rule::Protected)
+        }
+        Operation::Service { name, .. } => {
+            let name = name.to_ascii_lowercase();
+            if WINDOWS_UPDATE_SERVICES.contains(&name.as_str()) {
+                Some(Rule::WindowsUpdate)
+            } else if PROTECTED_SERVICES.contains(&name.as_str()) {
+                Some(Rule::Protected)
+            } else {
+                None
+            }
         }
         _ => None,
     }

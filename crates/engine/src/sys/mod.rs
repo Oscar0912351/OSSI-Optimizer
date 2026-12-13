@@ -1,9 +1,11 @@
 //! Thin, safe wrappers over the Windows APIs the engine reads.
 
 pub(crate) mod acl;
+pub(crate) mod adlx;
 pub(crate) mod d3dkmt;
 pub(crate) mod devices;
 pub(crate) mod eventlog;
+pub(crate) mod nvapi;
 pub(crate) mod packages;
 pub(crate) mod pdh;
 pub(crate) mod power;

@@ -165,6 +165,7 @@ function Changes({
   const [open, setOpen] = useState<string | null>(null);
   const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
   const performance = plan.items.filter((i) => i.group === "performance");
+  const privacy = plan.items.filter((i) => i.group === "privacy");
   const comfort = plan.items.filter((i) => i.group === "comfort");
   const unchecked = uncheckedIds(plan.items, (id) => catalog[id]?.requires ?? []);
   const row = (item: PlanItem_Serialize) => (
@@ -195,6 +196,13 @@ function Changes({
         <Group title={en.plans.performance} note={en.plans.groupCount(settingCount(performance), changeCount(performance))} />
       )}
       {performance.map(row)}
+      {privacy.length > 0 && (
+        <Group
+          title={en.plans.privacy}
+          note={`${en.plans.groupCount(settingCount(privacy), changeCount(privacy))} · ${en.inspect.comfortNote.toLowerCase()}`}
+        />
+      )}
+      {privacy.map(row)}
       {comfort.length > 0 && (
         <Group
           title={en.plans.comfort}

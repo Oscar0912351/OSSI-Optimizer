@@ -14,11 +14,12 @@ pub use ops::{OpRead, OpValue, Operation, Target};
 pub use validate::{validate, Build, CatalogError, Released, Rule};
 
 /// Raised whenever a tweak is added, retired or changes its metadata.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The areas in plan order (04 §2: "efter område, derefter id").
-pub const AREAS: [&str; 9] = [
+pub const AREAS: [&str; 11] = [
     "power",
+    "display",
     "gaming",
     "background",
     "network",
@@ -26,11 +27,13 @@ pub const AREAS: [&str; 9] = [
     "apps",
     "ui",
     "storage",
+    "privacy",
     "comfort",
 ];
 
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 11] = [
     ("power", include_str!("../../catalog/power.toml")),
+    ("display", include_str!("../../catalog/display.toml")),
     ("gaming", include_str!("../../catalog/gaming.toml")),
     ("background", include_str!("../../catalog/background.toml")),
     ("network", include_str!("../../catalog/network.toml")),
@@ -38,6 +41,7 @@ const FILES: [(&str, &str); 9] = [
     ("apps", include_str!("../../catalog/apps.toml")),
     ("ui", include_str!("../../catalog/ui.toml")),
     ("storage", include_str!("../../catalog/storage.toml")),
+    ("privacy", include_str!("../../catalog/privacy.toml")),
     ("comfort", include_str!("../../catalog/comfort.toml")),
 ];
 
@@ -61,6 +65,9 @@ pub enum Group {
     /// Comfort and clean-up: shown on its own, never counted as an
     /// improvement (B21).
     Comfort,
+    /// Privacy and noise: what Windows sends, suggests and advertises.
+    /// Shown on its own and never counted as an improvement (B47).
+    Privacy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

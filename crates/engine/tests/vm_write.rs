@@ -194,6 +194,17 @@ enabled = false"#,
             "optional_feature",
             single("type = \"optional_feature\"\nname = \"TelnetClient\"\nenabled = true"),
         ),
+        // 03b §8: a new operation type runs through here once before it is
+        // released. The VM has one display mode, so `display_mode` shows the
+        // read and the snapshot; a real change needs a real display.
+        (
+            "service",
+            single("type = \"service\"\nname = \"WSearch\"\nstartup = \"disabled\""),
+        ),
+        (
+            "display_mode",
+            single("type = \"display_mode\"\nrefresh = \"highest\""),
+        ),
     ];
     if let Ok(volume) = std::env::var("OSSI_VM_TRIM") {
         ops.push((
@@ -359,5 +370,49 @@ fn our_power_plan_takes_windows_values_not_what_high_performance_has() {
     eprintln!(
         "power plan: {:?} -> {:?} -> {now:?}",
         read.current, after.current
+    );
+}
+
+/// The graphics driver tweaks cannot run in the VM: it has no NVIDIA or
+/// Radeon driver (03b §8). This runs once on a real machine, with the
+/// owner's permission, through the catalogue's own operations: write, read
+/// back, undo, read again. Elevated, with `OSSI_GPU_WRITE=1`:
+///
+/// ```text
+/// set OSSI_GPU_WRITE=1
+/// cargo test -p ossi-engine --test vm_write gpu_driver -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "writes to the graphics driver; only with the owner's permission"]
+fn gpu_driver_settings_round_trip() {
+    if std::env::var("OSSI_GPU_WRITE").as_deref() != Ok("1") {
+        eprintln!("skipped: set OSSI_GPU_WRITE=1");
+        return;
+    }
+    let _com = ComScope::enter();
+    let catalog = Catalog::embedded().unwrap();
+    let scan = ossi_engine::scan::scan(&catalog, |_| {}).unwrap();
+    let mut sys = SystemOps::new(&scan.profile);
+    sys.ensure_writable().expect("run elevated");
+    let mut tested = 0;
+    for id in ["gaming.nvidia-low-latency.ultra", "gaming.amd-anti-lag.on"] {
+        for (index, op) in catalog.get(id).unwrap().ops.iter().enumerate() {
+            let before: Vec<_> = sys.read(op).unwrap();
+            if before.is_empty() {
+                eprintln!("{id} op {index}: no driver or card with the setting here");
+                continue;
+            }
+            round_trip_any(&mut sys, &format!("{id} op {index}"), op);
+            assert_eq!(
+                sys.read(op).unwrap(),
+                before,
+                "{id} op {index}: back as before"
+            );
+            tested += 1;
+        }
+    }
+    assert!(
+        tested > 0,
+        "no graphics driver setting could be tested here"
     );
 }

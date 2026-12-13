@@ -349,3 +349,29 @@ test("E3: plan screen with measurement toggle fits 900x600 without outer overflo
   });
   expect(overflow.ok).toBe(true);
 });
+
+test("privacy has its own group and the new change types read in plain words", async ({ page }) => {
+  await openAndScan(page, "scenario=catalog-review");
+
+  const sheet = page.locator("main.sheet");
+  await expect(sheet).toContainText("Privacy & noise");
+  await expect(sheet).toContainText("not counted as performance gains");
+  await expect(page.locator(".row", { hasText: "Advertising ID off" })).toBeVisible();
+
+  await page.getByRole("button", { name: /Highest refresh rate/ }).click();
+  const display = page.locator("dl.more");
+  await expect(display).toContainText("Below the highest refresh rate");
+  await expect(display).toContainText("Display · Test Monitor");
+  await page.getByRole("button", { name: /Highest refresh rate/ }).click();
+
+  await page.getByRole("button", { name: /Advertising ID off/ }).click();
+  await expect(page.locator("dl.more")).toContainText("Not a performance change");
+  await page.getByRole("button", { name: /Advertising ID off/ }).click();
+
+  await page.getByRole("radio", { name: /All in/ }).click();
+  await page.getByRole("button", { name: /Search indexing off/ }).click();
+  const service = page.locator("dl.more");
+  await expect(service).toContainText("Starts with Windows");
+  await expect(service).toContainText("Turned off");
+  await expect(service).toContainText("Windows service · WSearch");
+});

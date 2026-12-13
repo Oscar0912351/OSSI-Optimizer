@@ -95,3 +95,28 @@ hive = "machine"
 key = 'SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection'
 name = "DisableRealtimeMonitoring"
 value = { dword = 1 }
+
+# Windows does not start encrypting the drive by itself later (24H2 does it
+# on far more PCs). A drive that is already encrypted is not touched; that
+# is `security.bitlocker.off`.
+[[tweak]]
+id = "security.device-encryption.prevent"
+test = "plan/research/security.device-encryption.prevent.md"
+tier = "allin"
+group = "performance"
+costs = ["security"]
+evidence = "B"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/oem-bitlocker",
+    "https://www.tomshardware.com/news/windows-software-bitlocker-slows-performance",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SYSTEM\CurrentControlSet\Control\BitLocker'
+name = "PreventDeviceEncryption"
+value = { dword = 1 }

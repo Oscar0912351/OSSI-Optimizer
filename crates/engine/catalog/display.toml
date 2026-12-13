@@ -1,0 +1,22 @@
+# Display (03 §4.2). Only the refresh rate is touched, never the resolution,
+# and only rates the display itself lists.
+
+[[tweak]]
+id = "display.refresh-rate.max"
+tier = "optimized"
+group = "performance"
+# A higher rate uses more power on a laptop panel.
+costs = ["power"]
+evidence = "A"
+effect = "documented"
+applies_when = "not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://support.microsoft.com/en-us/windows/change-the-refresh-rate-on-your-monitor-in-windows-c8ea729e-0678-015c-c415-f806f04aae5a",
+    "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/",
+]
+
+[[tweak.op]]
+type = "display_mode"
+refresh = "highest"

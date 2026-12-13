@@ -1,1 +1,28 @@
-[]
+[
+  {
+    "version": "0.1.0",
+    "buildId": 1797188074,
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Optimizer checks for updates and downloads them in the background. A dot on Settings lets you know when an update is ready. Read what's new and choose Restart to update when it suits you. Only Optimizer restarts, not Windows."
+      },
+      {
+        "kind": "improved",
+        "text": "Setting counts stay consistent from plan through history, reports put issues, restart needs, drift, and undo actions first, process and service deltas are shown as neutral observations, and single-item undo explains how deselected settings can be managed in Settings."
+      },
+      {
+        "kind": "improved",
+        "text": "Improved keyboard focus trapping and return-focus in dialogs and menus, added progress semantics for assistive technology, raised text contrast across dark glass surfaces, and tightened compact layouts for smaller windows."
+      },
+      {
+        "kind": "improved",
+        "text": "Plans now appear right after the quick read-only scan. Idle before-and-after measurement is an optional toggle that only runs when you choose to apply changes, and interrupted or disturbed measurements let you retry or apply without measuring."
+      },
+      {
+        "kind": "fixed",
+        "text": "Deselections now save together as one atomic change, Apply verifies it matches the exact plan you reviewed, and plans with zero changes explain clearly whether settings already match, do not apply, are unchecked, or could not be read."
+      }
+    ]
+  }
+]

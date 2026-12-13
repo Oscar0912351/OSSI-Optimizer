@@ -14,8 +14,9 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, WIN32_ERROR};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplaySettingsExW, DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS,
-    ENUM_DISPLAY_SETTINGS_MODE,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsExW, CDS_TEST, CDS_UPDATEREGISTRY, DEVMODEW,
+    DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_INTERLACED, DM_PELSHEIGHT,
+    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS, ENUM_DISPLAY_SETTINGS_MODE,
 };
 
 use super::gpu::Adapter;
@@ -224,4 +225,155 @@ pub(crate) fn read(adapters: &[Adapter]) -> ProbeResult<Vec<DisplayInfo>> {
         });
     }
     Ok(displays)
+}
+
+/// An active display with what a change of refresh rate needs (the
+/// `display_mode` operation, 03 §8).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Screen {
+    /// The GDI device, for example `\\.\DISPLAY1`.
+    pub device: String,
+    /// The monitor's own name.
+    pub monitor: Probe<String>,
+    pub refresh_hz: u32,
+    /// The highest progressive rate the display lists at the mode it runs
+    /// in now. Never lower than `refresh_hz`.
+    pub highest_hz: u32,
+}
+
+impl Screen {
+    /// Windows lists 59.94 Hz as 59 next to 60, and 143.98 as 143 next to
+    /// 144. One hertz below the highest is the same rate.
+    pub(crate) fn at_highest(&self) -> bool {
+        self.refresh_hz + 1 >= self.highest_hz
+    }
+}
+
+/// Interlaced modes are never chosen: they halve the real rate.
+fn interlaced(mode: &DEVMODEW) -> bool {
+    // SAFETY: display devices fill the display members of the union.
+    let flags = unsafe { mode.Anonymous2.dmDisplayFlags };
+    flags & DM_INTERLACED.0 != 0
+}
+
+fn orientation(mode: &DEVMODEW) -> u32 {
+    // SAFETY: display devices fill the position member of the union.
+    unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation.0 }
+}
+
+/// The highest progressive rate among the modes that differ from `now` only
+/// in refresh rate.
+fn highest_like(device: &[u16], now: &DEVMODEW) -> u32 {
+    let mut highest = now.dmDisplayFrequency;
+    for index in 0.. {
+        let Some(mode) = settings(device, ENUM_DISPLAY_SETTINGS_MODE(index)) else {
+            break;
+        };
+        if mode.dmPelsWidth == now.dmPelsWidth
+            && mode.dmPelsHeight == now.dmPelsHeight
+            && mode.dmBitsPerPel == now.dmBitsPerPel
+            && orientation(&mode) == orientation(now)
+            && !interlaced(&mode)
+        {
+            highest = highest.max(mode.dmDisplayFrequency);
+        }
+    }
+    highest
+}
+
+/// Every active display once, in Windows' order. Displays that mirror each
+/// other share a device and are listed once.
+pub(crate) fn screens() -> ProbeResult<Vec<Screen>> {
+    let mut screens: Vec<Screen> = Vec::new();
+    for path in active_paths()? {
+        let device = source_name(&path)?;
+        let name = crate::sys::from_wide(&device);
+        if screens.iter().any(|s| s.device.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let now = settings(&device, ENUM_CURRENT_SETTINGS)
+            .ok_or_else(|| failed("current display mode is not available"))?;
+        // 0 and 1 mean "the hardware's default rate": nothing to compare.
+        if now.dmDisplayFrequency <= 1 {
+            continue;
+        }
+        screens.push(Screen {
+            device: name,
+            monitor: probe("display.name", target_name(&path)),
+            refresh_hz: now.dmDisplayFrequency,
+            highest_hz: highest_like(&device, &now),
+        });
+    }
+    Ok(screens)
+}
+
+/// Sets the refresh rate of `device` and keeps everything else in its mode.
+/// Windows tests the mode first; one it refuses is never applied.
+pub(crate) fn set_refresh(device: &str, hz: u32) -> Result<(), String> {
+    let wide: Vec<u16> = device.encode_utf16().chain(Some(0)).collect();
+    let mut mode =
+        settings(&wide, ENUM_CURRENT_SETTINGS).ok_or_else(|| "the display is gone".to_owned())?;
+    let listed = (0..)
+        .map_while(|index| settings(&wide, ENUM_DISPLAY_SETTINGS_MODE(index)))
+        .any(|m| {
+            m.dmPelsWidth == mode.dmPelsWidth
+                && m.dmPelsHeight == mode.dmPelsHeight
+                && m.dmBitsPerPel == mode.dmBitsPerPel
+                && m.dmDisplayFrequency == hz
+                && !interlaced(&m)
+        });
+    if !listed {
+        return Err(format!(
+            "the display does not list {hz} Hz at this resolution"
+        ));
+    }
+    mode.dmDisplayFrequency = hz;
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+    for flags in [CDS_TEST, CDS_UPDATEREGISTRY] {
+        // SAFETY: the device name is null-terminated and the mode is the
+        // one Windows returned with one member changed.
+        let result = unsafe {
+            ChangeDisplaySettingsExW(PCWSTR(wide.as_ptr()), Some(&mode), None, flags, None)
+        };
+        if result != DISP_CHANGE_SUCCESSFUL {
+            return Err(format!("Windows refused {hz} Hz (code {})", result.0));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(refresh_hz: u32, highest_hz: u32) -> Screen {
+        Screen {
+            device: r"\\.\DISPLAY1".into(),
+            monitor: Probe::Known("Test".into()),
+            refresh_hz,
+            highest_hz,
+        }
+    }
+
+    #[test]
+    fn one_hertz_below_the_highest_is_the_same_rate() {
+        assert!(screen(144, 144).at_highest());
+        assert!(screen(143, 144).at_highest());
+        assert!(screen(59, 60).at_highest());
+        assert!(!screen(60, 144).at_highest());
+        assert!(!screen(120, 144).at_highest());
+    }
+
+    /// Read only, on this machine: a display never lists a highest rate
+    /// below the one it runs at.
+    #[test]
+    fn this_machines_displays_read_without_a_rate_below_the_current() {
+        for screen in screens().unwrap() {
+            assert!(screen.highest_hz >= screen.refresh_hz, "{screen:?}");
+            assert!(
+                crate::catalog::ops::display_device(&screen.device),
+                "{screen:?}"
+            );
+        }
+    }
 }

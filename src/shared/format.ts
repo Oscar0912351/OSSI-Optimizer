@@ -1,4 +1,4 @@
-import type { Edition, MetricId, OpValue, OsInfo, PlanKind, Probe, SystemProfile, Target_Serialize } from "./bindings";
+import type { Edition, MetricId, NvidiaSetting, OpValue, OsInfo, PlanKind, Probe, SystemProfile, Target_Serialize } from "./bindings";
 import { en } from "./i18n/en";
 
 /** The value when the engine knows it. */
@@ -172,9 +172,16 @@ export function metricChange(id: MetricId, change: number): string {
 export function opValue(target: Target_Serialize, value: OpValue): string {
   switch (value.kind) {
     case "absent":
+      if (target.type === "nvidia_profile") return en.detail.driverDefault;
       return target.type === "app_package" ? en.detail.removed : en.detail.absent;
     case "bool":
+      if (target.type === "display") return value.value ? en.detail.highestRate : en.detail.lowerRate;
       return value.value ? en.detail.on : en.detail.off;
+    case "dword":
+      if (target.type === "nvidia_profile") return nvidiaValue(target.setting, value.value);
+      return String(value.value);
+    case "text":
+      return target.type === "service" ? (en.detail.serviceStartup[value.value] ?? value.value) : value.value;
     case "package":
       return en.detail.installed;
     case "multi_string":
@@ -183,6 +190,18 @@ export function opValue(target: Target_Serialize, value: OpValue): string {
       return value.value.map((b) => b.toString(16).padStart(2, "0")).join(" ");
     default:
       return String(value.value);
+  }
+}
+
+/** An NVIDIA driver value in the words of NVIDIA's own control panel. */
+function nvidiaValue(setting: NvidiaSetting, value: number): string {
+  switch (setting) {
+    case "max_prerendered_frames":
+      return value === 0 ? en.detail.gameDecides : en.detail.frames(value);
+    case "ultra_low_latency":
+      return value ? en.detail.on : en.detail.off;
+    case "low_latency_panel_state":
+      return en.detail.lowLatencyModes[value] ?? String(value);
   }
 }
 
@@ -215,6 +234,14 @@ export function targetPlace(target: Target_Serialize): string {
       return target.family;
     case "disk_encryption":
       return "System drive encryption";
+    case "service":
+      return `Windows service · ${target.name}`;
+    case "display":
+      return `Display · ${known(target.monitor) ?? target.device}`;
+    case "nvidia_profile":
+      return `NVIDIA driver, global profile · ${en.detail.nvidiaSettings[target.setting]}`;
+    case "radeon_gpu":
+      return `${known(target.name) ?? "Radeon graphics"} · ${en.detail.radeonSettings[target.setting]}`;
   }
 }
 

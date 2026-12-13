@@ -2,7 +2,7 @@
 
 pub(crate) mod apps;
 mod cpu;
-mod display;
+pub(crate) mod display;
 mod environment;
 pub use environment::process_is_interactive_user;
 mod gpu;

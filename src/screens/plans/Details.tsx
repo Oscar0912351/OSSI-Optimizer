@@ -49,7 +49,7 @@ export function Details({ item, profile }: { item: PlanItem_Serialize; profile: 
         <small>{evidence === "A" ? d.evidenceABody : d.evidenceBBody}</small>
       </dd>
       <dt>{d.effect}</dt>
-      <dd>{effect === "measured" ? d.measured : d.documented}</dd>
+      <dd>{effect === "measured" ? d.measured : (info?.group ?? item.group) === "performance" ? d.documented : d.documentedOther}</dd>
       <dt>{d.undo}</dt>
       <dd className={irreversible ? "red" : undefined}>
         {irreversible ? d.irreversible : d.undoable} · {restart}

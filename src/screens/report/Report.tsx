@@ -272,7 +272,12 @@ export function Report({ report, context }: Props) {
         const items = run.items.filter((i) => bucketOf(run, i, report.owned) === bucket && i.status !== "reverted");
         if (bucket !== "applied") return [{ key: bucket, title: en.report.groups[bucket], items }];
         return [
-          { key: "applied", title: en.report.groups.applied, items: items.filter((i) => catalog[i.tweak]?.group !== "comfort") },
+          {
+            key: "applied",
+            title: en.report.groups.applied,
+            items: items.filter((i) => catalog[i.tweak]?.group !== "comfort" && catalog[i.tweak]?.group !== "privacy"),
+          },
+          { key: "privacy", title: en.report.groups.privacy, items: items.filter((i) => catalog[i.tweak]?.group === "privacy") },
           { key: "comfort", title: en.report.groups.comfort, items: items.filter((i) => catalog[i.tweak]?.group === "comfort") },
         ];
       })

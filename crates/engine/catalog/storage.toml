@@ -35,3 +35,26 @@ sources = [
 type = "scheduled_task"
 path = '\Microsoft\Windows\Defrag\ScheduledDefrag'
 enabled = true
+
+# NTFS stops recording when a file was last read. Windows already manages
+# this itself on most drives (3 and 0x80000003 are "system managed, off"),
+# so the tweak only shows where the stamps are still written.
+[[tweak]]
+id = "storage.last-access.off"
+tier = "allin"
+group = "performance"
+costs = ["feature"]
+evidence = "A"
+effect = "documented"
+reboot = "required"
+lifecycle = "active"
+sources = ["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-behavior"]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SYSTEM\CurrentControlSet\Control\FileSystem'
+name = "NtfsDisableLastAccessUpdate"
+# 0x80000001: "user managed, disabled".
+value = { dword = 2147483649 }
+accept = [{ dword = 1 }, { dword = 3 }, { dword = 2147483651 }]

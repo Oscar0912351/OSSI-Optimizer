@@ -6,7 +6,7 @@ name: Windows checks
 # Manual gates NOT run here (and never marked passed by this workflow):
 #   - Isolated Windows 11 VM write / restart / undo / installer tests (OSSI_VM=1)
 #   - Real Central account / 2FA / network traffic checks
-#   - Authenticode code signing & GitHub release publishing
+#   - GitHub release publishing
 
 on:
   workflow_dispatch:

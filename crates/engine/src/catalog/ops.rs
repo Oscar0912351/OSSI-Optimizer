@@ -110,6 +110,67 @@ pub enum Drive {
     System,
 }
 
+/// How a service starts. Only turning one off is supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceStartup {
+    Disabled,
+}
+
+impl ServiceStartup {
+    /// The start type as a snapshot keeps it (`crate::sys::services`).
+    pub fn code(self) -> &'static str {
+        match self {
+            ServiceStartup::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshRate {
+    /// The highest rate the display itself lists at its current resolution.
+    Highest,
+}
+
+/// A DWORD in the NVIDIA driver's base profile, the global profile every
+/// game starts from (03 §4.2, `k2-2` G1). Only these settings can be
+/// named; the ids are NVAPI's and NVIDIA Profile Inspector's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum NvidiaSetting {
+    /// "Maximum pre-rendered frames" (`PRERENDERLIMIT_ID`). 0 lets the game
+    /// decide.
+    MaxPrerenderedFrames,
+    /// "Ultra Low Latency - Enabled": the driver's just-in-time submission.
+    UltraLowLatency,
+    /// "Ultra Low Latency - CPL State": what NVIDIA's own control panel
+    /// shows for Low Latency Mode (0 off, 1 on, 2 ultra).
+    LowLatencyPanelState,
+}
+
+impl NvidiaSetting {
+    pub fn id(self) -> u32 {
+        match self {
+            NvidiaSetting::MaxPrerenderedFrames => 0x007B_A09E,
+            NvidiaSetting::UltraLowLatency => 0x1083_5000,
+            NvidiaSetting::LowLatencyPanelState => 0x0005_F543,
+        }
+    }
+}
+
+/// A global setting in the Radeon driver, through AMD's ADLX (03 §4.2,
+/// `k2-2` G8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum RadeonSetting {
+    AntiLag,
+}
+
 /// One desired state (01 §3.2). The place it writes always comes from here,
 /// never from a snapshot (05 §11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +190,11 @@ pub enum Operation {
         /// alone, for example a stricter setting.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         accept: Vec<RegData>,
+        /// When set, the change is only offered from one of these values
+        /// (Windows' own defaults). Anything else is the user's choice and
+        /// is left alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<RegData>,
     },
     /// One `field=value;` pair inside a string value; the rest of the
     /// string is left alone (03 §4.2).
@@ -187,6 +253,29 @@ pub enum Operation {
     DiskEncryption {
         drive: Drive,
         decrypted: bool,
+    },
+    /// A Windows service's start type. Turning it off also stops it; a
+    /// service the machine does not have gives no place.
+    Service {
+        name: String,
+        startup: ServiceStartup,
+    },
+    /// Every active display at the refresh rate asked for. The resolution
+    /// is never changed.
+    DisplayMode {
+        refresh: RefreshRate,
+    },
+    /// One setting in the NVIDIA driver's base profile. Undo puts back the
+    /// earlier value, or removes ours so the driver's own applies again.
+    NvidiaSetting {
+        setting: NvidiaSetting,
+        value: u32,
+    },
+    /// One global Radeon setting on every AMD graphics card games run on
+    /// that supports it.
+    RadeonSetting {
+        setting: RadeonSetting,
+        enabled: bool,
     },
 }
 
@@ -266,6 +355,25 @@ pub enum Target {
     DiskEncryption {
         drive: Drive,
     },
+    Service {
+        name: String,
+    },
+    NvidiaProfile {
+        setting: NvidiaSetting,
+    },
+    RadeonGpu {
+        /// The device instance path, stable across restarts.
+        pnp: String,
+        /// The card's name, for the plan line.
+        name: Probe<String>,
+        setting: RadeonSetting,
+    },
+    Display {
+        /// The GDI device, for example `\\.\DISPLAY1`.
+        device: String,
+        /// The monitor's own name, for the plan line.
+        monitor: Probe<String>,
+    },
 }
 
 /// A startup app as Windows lists it (04 §9).
@@ -338,6 +446,10 @@ pub enum Place {
     Startup,
     AppPackage(String),
     DiskEncryption(Drive),
+    Service(String),
+    DisplayMode,
+    Nvidia(NvidiaSetting),
+    Radeon(RadeonSetting),
 }
 
 impl Place {
@@ -383,6 +495,10 @@ impl Operation {
             Operation::StartupEntry { .. } => "startup_entry",
             Operation::AppPackage { .. } => "app_package",
             Operation::DiskEncryption { .. } => "disk_encryption",
+            Operation::Service { .. } => "service",
+            Operation::DisplayMode { .. } => "display_mode",
+            Operation::NvidiaSetting { .. } => "nvidia_setting",
+            Operation::RadeonSetting { .. } => "radeon_setting",
         }
     }
 
@@ -401,6 +517,23 @@ impl Operation {
             Operation::DefenderPreference { value, .. } => OpValue::Bool(*value),
             Operation::AppPackage { .. } => OpValue::Absent,
             Operation::DiskEncryption { decrypted, .. } => OpValue::Bool(*decrypted),
+            Operation::Service { startup, .. } => OpValue::Text(startup.code().to_owned()),
+            // A display reads as "at the rate asked for"; the rate itself
+            // differs per display and is kept in the snapshot.
+            Operation::DisplayMode { .. } => OpValue::Bool(true),
+            Operation::NvidiaSetting { value, .. } => OpValue::Dword(*value),
+            Operation::RadeonSetting { enabled, .. } => OpValue::Bool(*enabled),
+        }
+    }
+
+    /// Whether a read is something the plan may offer to change. A value
+    /// outside `from` is the user's own choice.
+    pub fn offered(&self, read: &OpRead) -> bool {
+        match self {
+            Operation::RegistryValue { from, .. } if !from.is_empty() => {
+                self.matches(read) || from.iter().any(|value| value.value() == read.current)
+            }
+            _ => true,
         }
     }
 
@@ -458,6 +591,10 @@ impl Operation {
             Operation::StartupEntry { .. } => Place::Startup,
             Operation::AppPackage { family, .. } => Place::AppPackage(lower(family)),
             Operation::DiskEncryption { drive, .. } => Place::DiskEncryption(*drive),
+            Operation::Service { name, .. } => Place::Service(lower(name)),
+            Operation::DisplayMode { .. } => Place::DisplayMode,
+            Operation::NvidiaSetting { setting, .. } => Place::Nvidia(*setting),
+            Operation::RadeonSetting { setting, .. } => Place::Radeon(*setting),
         }
     }
 
@@ -514,8 +651,29 @@ impl Target {
             Target::StartupEntry(entry) => format!("startup:{}", l(&entry.id)),
             Target::AppPackage { family } => format!("package:{}", l(family)),
             Target::DiskEncryption { drive } => format!("disk:{drive:?}"),
+            Target::Service { name } => format!("service:{}", l(name)),
+            Target::Display { device, .. } => format!("display:{}", l(device)),
+            Target::NvidiaProfile { setting } => format!("nvidia:{setting:?}"),
+            Target::RadeonGpu { pnp, setting, .. } => format!("radeon:{setting:?}:{}", l(pnp)),
         }
     }
+}
+
+/// Whether `device` is a GDI display device name: `\\.\DISPLAY` and a
+/// number (05 §11).
+pub fn display_device(device: &str) -> bool {
+    device
+        .strip_prefix(r"\\.\DISPLAY")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `pnp` is the device instance path of an AMD graphics card on
+/// PCI (vendor 1002), so a snapshot cannot point a write elsewhere (05 §11).
+pub fn radeon_device(pnp: &str) -> bool {
+    pnp.len() < 256
+        && pnp
+            .get(..13)
+            .is_some_and(|start| start.eq_ignore_ascii_case(r"PCI\VEN_1002&"))
 }
 
 impl StartupEntry {
@@ -607,6 +765,19 @@ impl Operation {
             (Operation::DiskEncryption { drive, .. }, Target::DiskEncryption { drive: d }) => {
                 drive == d
             }
+            (Operation::Service { name, .. }, Target::Service { name: n }) => eq(name, n),
+            (Operation::DisplayMode { .. }, Target::Display { device, .. }) => {
+                display_device(device)
+            }
+            (Operation::NvidiaSetting { setting, .. }, Target::NvidiaProfile { setting: s }) => {
+                setting == s
+            }
+            (
+                Operation::RadeonSetting { setting, .. },
+                Target::RadeonGpu {
+                    pnp, setting: s, ..
+                },
+            ) => setting == s && radeon_device(pnp),
             _ => false,
         }
     }

@@ -20,11 +20,15 @@ use super::{overlay, set_string_field, string_field, value_of, OpReader, SystemR
 use super::{DEFENDER, FILE_SYSTEM};
 use crate::apply::{ApplyError, OpFailure, OpSystem, RestorePoints};
 use crate::catalog::ops::{Hive, OpRead, OpValue, Operation, RegData, StartupLocation, Target};
+use crate::profile::display;
 use crate::profile::network::NET_CLASS;
 use crate::profile::{Conversion, ProbeResult, SystemProfile, UnknownReason};
 use crate::run::{Created, FailReason, OpSnapshot, RestoreOutcome, RestorePoint};
+use crate::sys::adlx::{Adlx, AdlxError};
 use crate::sys::devices::DeviceSet;
+use crate::sys::nvapi::{Drs, NvError};
 use crate::sys::registry::{self, RegValue};
+use crate::sys::services::{self, Startup};
 use crate::sys::wmi::Wmi;
 use crate::sys::{packages, power, process, restore, shell, tasks, token};
 
@@ -33,6 +37,8 @@ const FEATURE_LIMIT: Duration = Duration::from_secs(15 * 60);
 const SCHEME_NAME: &str = "OSSI Optimizer";
 const VOLUME_ENCRYPTION: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
 const TRIM_VALUE: &str = "DisableDeleteNotification";
+/// How long a service gets to stop after it is turned off.
+const SERVICE_STOP_LIMIT: Duration = Duration::from_secs(30);
 /// DISM's exit code for "done, a restart finishes it".
 const RESTART_REQUIRED: i32 = 3010;
 
@@ -98,6 +104,40 @@ fn disabled_now() -> Vec<u8> {
     bytes.extend(now.dwLowDateTime.to_le_bytes());
     bytes.extend(now.dwHighDateTime.to_le_bytes());
     bytes
+}
+
+fn nv_failure(error: NvError) -> OpFailure {
+    let reason = if error.access_denied() {
+        FailReason::AccessDenied
+    } else {
+        FailReason::Other
+    };
+    OpFailure::new(reason, error.status as u32, error.to_string())
+}
+
+fn adlx_failure(error: AdlxError) -> OpFailure {
+    OpFailure::new(FailReason::Other, error.result as u32, error.to_string())
+}
+
+/// The NVIDIA driver's settings, or `NotFound` when the driver is gone.
+fn drs() -> Result<Drs, OpFailure> {
+    Drs::open()
+        .map_err(nv_failure)?
+        .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the NVIDIA driver is gone"))
+}
+
+fn adlx() -> Result<Adlx, OpFailure> {
+    Adlx::open()
+        .map_err(adlx_failure)?
+        .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the Radeon driver is gone"))
+}
+
+/// The card a target names; the path has been checked by `owns_target`.
+fn radeon_pnp(target: &Target) -> Result<&str, OpFailure> {
+    match target {
+        Target::RadeonGpu { pnp, .. } => Ok(pnp),
+        _ => Err(other("not a Radeon card")),
+    }
 }
 
 fn bool_of(value: &OpValue) -> Result<bool, OpFailure> {
@@ -233,6 +273,18 @@ impl SystemOps<'_> {
             0,
             "the network adapter is gone",
         ))
+    }
+
+    /// The display a target names, as it is now.
+    fn screen(target: &Target) -> Result<display::Screen, OpFailure> {
+        let Target::Display { device, .. } = target else {
+            return Err(other("not a display"));
+        };
+        display::screens()
+            .map_err(unreadable)?
+            .into_iter()
+            .find(|screen| screen.device.eq_ignore_ascii_case(device))
+            .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the display is gone"))
     }
 
     /// The current value of one place, through the normal read.
@@ -417,7 +469,25 @@ impl OpSystem for SystemOps<'_> {
             Operation::DefenderPreference { .. }
             | Operation::OptionalFeature { .. }
             | Operation::AppPackage { .. }
-            | Operation::DiskEncryption { .. } => Ok((self.current(op, target)?, Vec::new())),
+            | Operation::DiskEncryption { .. }
+            | Operation::Service { .. }
+            | Operation::RadeonSetting { .. } => Ok((self.current(op, target)?, Vec::new())),
+            // The profile's own value, or `Absent` when the driver's
+            // predefined one applies: undo then removes ours.
+            Operation::NvidiaSetting { setting, .. } => {
+                let value = drs()?.get(setting.id()).map_err(nv_failure)?;
+                Ok((
+                    match value {
+                        Some(value) if value.own => OpValue::Dword(value.current),
+                        _ => OpValue::Absent,
+                    },
+                    Vec::new(),
+                ))
+            }
+            // The rate itself, not "at the highest": restore sets it back.
+            Operation::DisplayMode { .. } => {
+                Ok((OpValue::Dword(Self::screen(target)?.refresh_hz), Vec::new()))
+            }
         }
     }
 
@@ -512,6 +582,30 @@ impl OpSystem for SystemOps<'_> {
             Operation::DiskEncryption {
                 decrypted: true, ..
             } => self.decrypt(),
+            Operation::Service { name, startup } => {
+                let wanted = Startup::parse(startup.code())
+                    .ok_or_else(|| other("the start type is not known"))?;
+                services::set_startup(name, wanted).map_err(failure)?;
+                if services::stop(name, SERVICE_STOP_LIMIT).map_err(failure)? {
+                    Ok(())
+                } else {
+                    Err(OpFailure::new(
+                        FailReason::Timeout,
+                        0,
+                        "the service did not stop in time",
+                    ))
+                }
+            }
+            Operation::DisplayMode { .. } => {
+                let screen = Self::screen(target)?;
+                display::set_refresh(&screen.device, screen.highest_hz).map_err(|m| other(&m))
+            }
+            Operation::NvidiaSetting { setting, value } => {
+                drs()?.set(setting.id(), *value).map_err(nv_failure)
+            }
+            Operation::RadeonSetting { enabled, .. } => adlx()?
+                .set_anti_lag(radeon_pnp(target)?, *enabled)
+                .map_err(adlx_failure),
             Operation::StartupEntry { .. }
             | Operation::AppPackage { .. }
             | Operation::DiskEncryption { .. } => Err(other("this value cannot be written")),
@@ -606,6 +700,42 @@ impl OpSystem for SystemOps<'_> {
                 let (root, path) = self.key(hive, &key)?;
                 restore_value(root, &path, &name, before)?;
                 self.remove_created(hive, &key, &snapshot.created)?;
+            }
+            Operation::Service { name, .. } => {
+                let OpValue::Text(code) = before else {
+                    return Err(other("the snapshot is not a start type"));
+                };
+                let startup = Startup::parse(code)
+                    .ok_or_else(|| other("the snapshot is not a start type"))?;
+                services::set_startup(name, startup).map_err(failure)?;
+                // Windows would start it at the next boot; do it now so the
+                // undo is felt at once. The start type is what is verified.
+                if startup.automatic() {
+                    if let Err(error) = services::start(name) {
+                        log::warn!("undo: {name} is automatic again but did not start: {error}");
+                    }
+                }
+            }
+            Operation::DisplayMode { .. } => {
+                let OpValue::Dword(hz) = before else {
+                    return Err(other("the snapshot is not a refresh rate"));
+                };
+                let screen = Self::screen(&snapshot.target)?;
+                display::set_refresh(&screen.device, *hz).map_err(|m| other(&m))?;
+            }
+            Operation::NvidiaSetting { setting, .. } => {
+                let drs = drs()?;
+                match before {
+                    OpValue::Absent => drs.delete(setting.id()),
+                    OpValue::Dword(value) => drs.set(setting.id(), *value),
+                    _ => return Err(other("the snapshot is not a driver setting")),
+                }
+                .map_err(nv_failure)?;
+            }
+            Operation::RadeonSetting { .. } => {
+                adlx()?
+                    .set_anti_lag(radeon_pnp(&snapshot.target)?, bool_of(before)?)
+                    .map_err(adlx_failure)?;
             }
             Operation::AppPackage { .. } | Operation::DiskEncryption { .. } => {
                 return Err(OpFailure::new(

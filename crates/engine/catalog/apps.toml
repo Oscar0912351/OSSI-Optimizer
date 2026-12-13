@@ -223,3 +223,115 @@ sources = ["https://techcommunity.microsoft.com/blog/windows-itpro-blog/policy-b
 type = "app_package"
 family = "Microsoft.BingWeather_8wekyb3d8bbwe"
 installed = false
+
+# Added in the 2026-12-13 review (plan/research): pre-installed on 24H2 and
+# 25H2 and safe to remove. Xbox apps, Game Bar and Microsoft Store are never
+# removed: games and AMD X3D processors depend on them.
+
+[[tweak]]
+id = "apps.remove.bing-search"
+test = "plan/research/apps.remove.bing-search.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "Microsoft.BingSearch_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "Microsoft.BingSearch_8wekyb3d8bbwe"
+installed = false
+
+[[tweak]]
+id = "apps.remove.dev-home"
+test = "plan/research/apps.remove.dev-home.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "Microsoft.Windows.DevHome_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "Microsoft.Windows.DevHome_8wekyb3d8bbwe"
+installed = false
+
+[[tweak]]
+id = "apps.remove.family"
+test = "plan/research/apps.remove.family.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "MicrosoftCorporationII.MicrosoftFamily_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "MicrosoftCorporationII.MicrosoftFamily_8wekyb3d8bbwe"
+installed = false
+
+[[tweak]]
+id = "apps.remove.movies-tv"
+test = "plan/research/apps.remove.movies-tv.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "Microsoft.ZuneVideo_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "Microsoft.ZuneVideo_8wekyb3d8bbwe"
+installed = false
+
+[[tweak]]
+id = "apps.remove.phone-link"
+test = "plan/research/apps.remove.phone-link.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "Microsoft.YourPhone_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "Microsoft.YourPhone_8wekyb3d8bbwe"
+installed = false
+
+[[tweak]]
+id = "apps.remove.power-automate"
+test = "plan/research/apps.remove.power-automate.md"
+tier = "allin"
+group = "comfort"
+costs = ["feature", "irreversible"]
+evidence = "B"
+effect = "measured"
+applies_when = 'apps.packages has "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe"'
+reboot = "none"
+lifecycle = "active"
+sources = ["https://win11debloat.dev/apps/"]
+
+[[tweak.op]]
+type = "app_package"
+family = "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe"
+installed = false

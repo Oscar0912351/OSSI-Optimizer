@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
+use super::ops::{Hive, OpRead, RefreshRate, RegData, ServiceStartup};
 use super::*;
+use crate::profile::Probe;
 
 /// A tweak that keeps every rule; each test changes one thing.
 struct T {
@@ -121,7 +123,44 @@ fn the_embedded_catalogue_keeps_every_rule() {
     ] {
         assert!(catalog.get(id).is_some(), "{id} is missing");
     }
-    assert_eq!(catalog.tweaks.len(), 35);
+    // Added in the 2026-12-13 review (03 §4.0, plan/research).
+    for id in [
+        "display.refresh-rate.max",
+        "background.search-indexing.off",
+        "security.device-encryption.prevent",
+        "storage.last-access.off",
+        "privacy.advertising-id.off",
+        "privacy.diagnostic-data.required",
+        "privacy.activity-history.off",
+        "privacy.suggestions.off",
+        "privacy.typing-data.off",
+        "privacy.telemetry-tasks.off",
+        "privacy.web-search.off",
+        "privacy.online-speech.off",
+        "privacy.error-reporting.off",
+        "privacy.recall.off",
+        "privacy.telemetry-service.off",
+        "comfort.accessibility-shortcuts.off",
+        "comfort.menu-delay.short",
+        "apps.remove.bing-search",
+        "apps.remove.dev-home",
+        "apps.remove.family",
+        "apps.remove.movies-tv",
+        "apps.remove.phone-link",
+        "apps.remove.power-automate",
+    ] {
+        assert!(catalog.get(id).is_some(), "{id} is missing");
+    }
+    assert_eq!(catalog.tweaks.len(), 60);
+    // B47: privacy is its own group, in its own area, and nothing else is.
+    for tweak in &catalog.tweaks {
+        assert_eq!(
+            tweak.area == "privacy",
+            tweak.group == Group::Privacy,
+            "{} mixes the privacy area and group",
+            tweak.id
+        );
+    }
     assert!(catalog
         .tweaks
         .iter()
@@ -282,6 +321,135 @@ fn touching_windows_update_fails() {
     assert_eq!(check(&[task]), vec![Rule::WindowsUpdate]);
 }
 
+fn service(name: &str) -> String {
+    format!("[[tweak.op]]\ntype = \"service\"\nname = \"{name}\"\nstartup = \"disabled\"\n")
+}
+
+#[test]
+fn turning_off_a_protected_service_fails() {
+    for name in ["wuauserv", "UsoSvc", "BITS", "DoSvc", "WaaSMedicSvc"] {
+        let mut bad = t("background.bad");
+        bad.ops = service(name);
+        assert_eq!(check(&[bad]), vec![Rule::WindowsUpdate], "{name}");
+    }
+    for name in [
+        "edgeupdate",
+        "WinDefend",
+        "WdNisSvc",
+        "SecurityHealthService",
+    ] {
+        let mut bad = t("background.bad");
+        bad.ops = service(name);
+        assert_eq!(check(&[bad]), vec![Rule::Protected], "{name}");
+    }
+    let mut fine = t("background.fine");
+    fine.ops = service("WSearch");
+    assert_eq!(check(&[fine]), vec![]);
+}
+
+#[test]
+fn a_change_is_only_offered_from_the_values_it_names() {
+    let text = "[[tweak.op]]\ntype = \"registry_value\"\nhive = \"user\"\nkey = 'Control Panel\\Desktop'\nname = \"MenuShowDelay\"\nvalue = { string = \"100\" }\nfrom = [{ string = \"400\" }]\n";
+    let mut tweak = t("comfort.menu");
+    tweak.ops = text.into();
+    let catalog = Catalog::parse(&[("comfort", &tweak.toml())]).unwrap();
+    let op = &catalog.tweaks[0].ops[0];
+    let read = |current: OpValue| OpRead {
+        target: Target::Registry {
+            hive: Hive::User,
+            key: r"Control Panel\Desktop".into(),
+            name: "MenuShowDelay".into(),
+        },
+        current,
+        default: None,
+    };
+    // Windows' default is offered, and the wanted value still reads back.
+    assert!(op.offered(&read(OpValue::String("400".into()))));
+    assert!(op.offered(&read(OpValue::String("100".into()))));
+    // The user's own choice and a missing value are left alone.
+    assert!(!op.offered(&read(OpValue::String("20".into()))));
+    assert!(!op.offered(&read(OpValue::Absent)));
+    // Without `from`, everything is offered, and the JSON is unchanged.
+    let plain = Operation::RegistryValue {
+        hive: Hive::User,
+        key: "K".into(),
+        name: "N".into(),
+        value: RegData::Dword(1),
+        default: None,
+        accept: Vec::new(),
+        from: Vec::new(),
+    };
+    assert!(plain.offered(&read(OpValue::Absent)));
+    assert!(!serde_json::to_string(&plain).unwrap().contains("from"));
+}
+
+#[test]
+fn the_new_operation_types_know_their_places() {
+    let service = Operation::Service {
+        name: "WSearch".into(),
+        startup: ServiceStartup::Disabled,
+    };
+    assert_eq!(service.desired(), OpValue::Text("disabled".into()));
+    assert!(service.owns_target(&Target::Service {
+        name: "wsearch".into()
+    }));
+    assert!(!service.owns_target(&Target::Service {
+        name: "DiagTrack".into()
+    }));
+    let display = Operation::DisplayMode {
+        refresh: RefreshRate::Highest,
+    };
+    let target = |device: &str| Target::Display {
+        device: device.into(),
+        monitor: Probe::Known("Test".into()),
+    };
+    assert!(display.owns_target(&target(r"\\.\DISPLAY2")));
+    // 05 §11: a snapshot cannot point the write at another device.
+    assert!(!display.owns_target(&target(r"\\.\PhysicalDrive0")));
+    assert!(!display.owns_target(&target(r"\\.\DISPLAY")));
+    assert_eq!(
+        target(r"\\.\DISPLAY2").place_key(),
+        target(r"\\.\display2").place_key()
+    );
+}
+
+#[test]
+fn the_driver_operation_types_know_their_places() {
+    use crate::catalog::ops::{NvidiaSetting, RadeonSetting};
+    let nvidia = Operation::NvidiaSetting {
+        setting: NvidiaSetting::UltraLowLatency,
+        value: 1,
+    };
+    assert_eq!(nvidia.desired(), OpValue::Dword(1));
+    assert!(nvidia.owns_target(&Target::NvidiaProfile {
+        setting: NvidiaSetting::UltraLowLatency
+    }));
+    assert!(!nvidia.owns_target(&Target::NvidiaProfile {
+        setting: NvidiaSetting::MaxPrerenderedFrames
+    }));
+    assert_eq!(NvidiaSetting::MaxPrerenderedFrames.id(), 0x007B_A09E);
+    let radeon = Operation::RadeonSetting {
+        setting: RadeonSetting::AntiLag,
+        enabled: true,
+    };
+    let card = |pnp: &str| Target::RadeonGpu {
+        pnp: pnp.into(),
+        name: Probe::Known("Radeon".into()),
+        setting: RadeonSetting::AntiLag,
+    };
+    assert!(radeon.owns_target(&card(r"PCI\VEN_1002&DEV_744C&SUBSYS_1&REV_C8\6&2")));
+    assert!(radeon.owns_target(&card(r"pci\ven_1002&dev_744c")));
+    // 05 §11: a snapshot cannot point the write at another vendor's card.
+    assert!(!radeon.owns_target(&card(r"PCI\VEN_10DE&DEV_2786")));
+    assert!(!radeon.owns_target(&card(r"ROOT\DISPLAY\0000")));
+    let catalog = Catalog::embedded().unwrap();
+    let ultra = catalog.get("gaming.nvidia-low-latency.ultra").unwrap();
+    assert_eq!(
+        ultra.ops.iter().map(Operation::desired).collect::<Vec<_>>(),
+        [OpValue::Dword(1), OpValue::Dword(1), OpValue::Dword(2)]
+    );
+}
+
 #[test]
 fn changed_operations_under_a_released_id_fail() {
     let tweak = t("background.released");
@@ -369,4 +537,20 @@ fn our_power_plan_counts_only_with_windows_own_values() {
     assert!(!op.matches(&read(OpValue::Guid(
         "381b4222-f694-41f0-9685-ff5bb260df2e".into()
     ))));
+}
+
+/// Prints every tweak's operations in the form `catalog/released.json`
+/// keeps them (05 §5.3). Run after a release and paste the tweaks that
+/// shipped:
+/// `cargo test -p ossi-engine --lib print_the_release_fingerprint -- --ignored --nocapture`
+#[test]
+#[ignore = "a tool, not a check"]
+fn print_the_release_fingerprint() {
+    let catalog = Catalog::embedded().unwrap();
+    let tweaks: std::collections::BTreeMap<&str, serde_json::Value> = catalog
+        .tweaks
+        .iter()
+        .map(|t| (t.id.as_str(), serde_json::to_value(&t.ops).unwrap()))
+        .collect();
+    println!("FINGERPRINT {}", serde_json::to_string(&tweaks).unwrap());
 }

@@ -56,3 +56,66 @@ hive = "user"
 key = 'Control Panel\Mouse'
 name = "MouseThreshold2"
 value = { string = "0" }
+
+# The shortcuts that pop up in the middle of a game: Shift five times
+# (Sticky Keys), Shift held for eight seconds (Filter Keys) and Num Lock
+# held for five (Toggle Keys). Only the shortcut bit is cleared, and only
+# from Windows' own default, so anyone who uses the features keeps them.
+[[tweak]]
+id = "comfort.accessibility-shortcuts.off"
+tier = "allin"
+group = "comfort"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "sign_out"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Control Panel\Accessibility\StickyKeys'
+name = "Flags"
+value = { string = "506" }
+from = [{ string = "510" }]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Control Panel\Accessibility\Keyboard Response'
+name = "Flags"
+value = { string = "122" }
+from = [{ string = "126" }]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Control Panel\Accessibility\ToggleKeys'
+name = "Flags"
+value = { string = "58" }
+from = [{ string = "62" }]
+
+# Menus open after 100 ms instead of Windows' 400. Only from the default.
+[[tweak]]
+id = "comfort.menu-delay.short"
+tier = "allin"
+group = "comfort"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "sign_out"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Control Panel\Desktop'
+name = "MenuShowDelay"
+value = { string = "100" }
+from = [{ string = "400" }]

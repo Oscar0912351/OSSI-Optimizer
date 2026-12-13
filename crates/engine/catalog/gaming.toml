@@ -94,3 +94,60 @@ key = 'Software\Microsoft\Windows\CurrentVersion\GameDVR'
 name = "HistoricalCaptureEnabled"
 value = { dword = 0 }
 default = { dword = 0 }
+
+# Low Latency Mode: Ultra in the NVIDIA driver's global profile, as the
+# control panel sets it (`k2-2` G1). Games with Reflex use Reflex instead;
+# the driver setting acts on DirectX 9 and 11 games that are GPU-bound.
+[[tweak]]
+id = "gaming.nvidia-low-latency.ultra"
+tier = "optimized"
+group = "performance"
+costs = []
+evidence = "A"
+effect = "documented"
+applies_when = "any(gpus, vendor == \"nvidia\") and not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://www.nvidia.com/en-us/geforce/news/gamescom-2019-game-ready-driver/",
+    "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/",
+    "https://nvprofileinspector.com/g-sync-low-latency/",
+]
+
+[[tweak.op]]
+type = "nvidia_setting"
+setting = "max_prerendered_frames"
+value = 1
+
+[[tweak.op]]
+type = "nvidia_setting"
+setting = "ultra_low_latency"
+value = 1
+
+[[tweak.op]]
+type = "nvidia_setting"
+setting = "low_latency_panel_state"
+value = 2
+
+# Radeon Anti-Lag in the driver's global settings (`k2-2` G8), on the cards
+# games run on. Costs 0-3 frames per second in TechSpot's tests.
+[[tweak]]
+id = "gaming.amd-anti-lag.on"
+tier = "optimized"
+group = "performance"
+costs = []
+evidence = "A"
+effect = "documented"
+applies_when = "any(gpus, vendor == \"amd\") and not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://www.amd.com/en/products/software/adrenalin/radeon-software-anti-lag.html",
+    "https://www.techspot.com/article/1879-amd-radeon-anti-lag/",
+    "https://gpuopen.com/manuals/adlx/adlx-_d_o_x__i_a_d_l_x3_d_anti_lag/",
+]
+
+[[tweak.op]]
+type = "radeon_setting"
+setting = "anti_lag"
+enabled = true

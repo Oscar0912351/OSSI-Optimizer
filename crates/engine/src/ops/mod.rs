@@ -8,15 +8,16 @@ pub use write::{SystemOps, WindowsRestorePoints};
 
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
-use crate::catalog::ops::{Hive, OpRead, OpValue, Operation, Target};
+use crate::catalog::ops::{radeon_device, Hive, OpRead, OpValue, Operation, Target};
 use crate::profile::network::{self, NET_CLASS};
 use crate::profile::user::{interactive_user, InteractiveUser};
 use crate::profile::{
-    apps, failed, Conversion, NetKind, Probe, ProbeResult, SystemProfile, UnknownReason,
+    apps, display, failed, Conversion, GpuKind, NetKind, Probe, ProbeResult, SystemProfile,
+    UnknownReason,
 };
 use crate::sys::registry::{self, RegValue};
 use crate::sys::wmi::Wmi;
-use crate::sys::{packages, power, tasks};
+use crate::sys::{adlx, nvapi, packages, power, services, tasks};
 
 /// Reads what an operation's place holds now, expanded per instance.
 pub trait OpReader {
@@ -266,13 +267,56 @@ impl OpReader for SystemReader<'_> {
                 }
                 Ok(reads)
             }
-            Operation::ScheduledTask { path, .. } => {
-                let enabled = tasks::enabled(path)?.ok_or(UnknownReason::NotSupported)?;
-                Ok(one(
+            // A task this Windows build does not have gives no place: the
+            // names differ between builds, and one missing task must not
+            // make a whole tweak unknown.
+            Operation::ScheduledTask { path, .. } => Ok(match tasks::enabled(path)? {
+                Some(enabled) => one(
                     Target::ScheduledTask { path: path.clone() },
                     OpValue::Bool(enabled),
                     None,
+                ),
+                None => Vec::new(),
+            }),
+            Operation::Service { name, .. } => Ok(match services::startup(name)? {
+                Some(startup) => one(
+                    Target::Service { name: name.clone() },
+                    OpValue::Text(startup.code().to_owned()),
+                    None,
+                ),
+                None => Vec::new(),
+            }),
+            Operation::DisplayMode { .. } => Ok(display::screens()?
+                .into_iter()
+                .map(|screen| OpRead {
+                    current: OpValue::Bool(screen.at_highest()),
+                    target: Target::Display {
+                        device: screen.device,
+                        monitor: screen.monitor,
+                    },
+                    default: None,
+                })
+                .collect()),
+            // No NVIDIA driver gives no place.
+            Operation::NvidiaSetting { setting, .. } => {
+                let Some(drs) = nvapi::Drs::open()? else {
+                    return Ok(Vec::new());
+                };
+                let current = drs
+                    .get(setting.id())?
+                    .map_or(OpValue::Absent, |value| OpValue::Dword(value.current));
+                Ok(one(
+                    Target::NvidiaProfile { setting: *setting },
+                    current,
+                    Some(OpValue::Dword(0)),
                 ))
+            }
+            Operation::RadeonSetting { setting, .. } => {
+                let Some(adlx) = adlx::Adlx::open()? else {
+                    return Ok(Vec::new());
+                };
+                let gpus = adlx.gpus()?;
+                Ok(radeon_reads(&gpus, &self.profile.gpus, *setting))
             }
             Operation::VolumeSetting {
                 setting,
@@ -376,9 +420,104 @@ impl OpReader for SystemReader<'_> {
     }
 }
 
+/// The Radeon cards games run on: every discrete one, and an integrated one
+/// only on a machine with no discrete card at all (a handheld, a laptop
+/// with only an APU). Cards without Anti-Lag give no place.
+fn radeon_reads(
+    gpus: &[adlx::RadeonGpu],
+    profile: &Probe<Vec<crate::profile::GpuInfo>>,
+    setting: crate::catalog::ops::RadeonSetting,
+) -> Vec<OpRead> {
+    let integrated_only = !gpus.iter().any(|gpu| gpu.discrete)
+        && matches!(profile, Probe::Known(list)
+            if !list.iter().any(|gpu| gpu.kind == Probe::Known(GpuKind::Discrete)));
+    gpus.iter()
+        .filter(|gpu| (gpu.discrete || integrated_only) && radeon_device(&gpu.pnp))
+        .filter_map(|gpu| {
+            Some(OpRead {
+                current: OpValue::Bool(gpu.anti_lag?),
+                target: Target::RadeonGpu {
+                    pnp: gpu.pnp.clone(),
+                    name: gpu.name.clone().map_or_else(
+                        || Probe::Unknown(failed("the driver gave no name")),
+                        Probe::Known,
+                    ),
+                    setting,
+                },
+                default: None,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::string_field;
+
+    #[test]
+    fn anti_lag_goes_on_the_cards_games_run_on() {
+        use super::{adlx::RadeonGpu, radeon_reads};
+        use crate::catalog::ops::RadeonSetting;
+        use crate::profile::{GpuInfo, GpuKind, GpuVendor, Probe, UnknownReason};
+        let card = |pnp: &str, discrete, anti_lag| RadeonGpu {
+            pnp: pnp.into(),
+            name: None,
+            discrete,
+            anti_lag,
+        };
+        let info = |vendor, kind| GpuInfo {
+            vendor,
+            name: Probe::Unknown(UnknownReason::NotSupported),
+            kind: Probe::Known(kind),
+            dedicated_memory_bytes: Probe::Unknown(UnknownReason::NotSupported),
+            driver_version: Probe::Unknown(UnknownReason::NotSupported),
+            driver_date: Probe::Unknown(UnknownReason::NotSupported),
+            hags_supported: Probe::Unknown(UnknownReason::NotSupported),
+        };
+        let igpu = r"PCI\VEN_1002&DEV_164E&SUBSYS_00000000&REV_C1\4&1";
+        let dgpu = r"PCI\VEN_1002&DEV_744C&SUBSYS_00000000&REV_C8\6&2";
+        let pnps = |reads: Vec<crate::catalog::ops::OpRead>| {
+            reads
+                .into_iter()
+                .map(|r| r.target.place_key())
+                .collect::<Vec<_>>()
+        };
+        // An APU next to an NVIDIA card: the games run on NVIDIA.
+        let hybrid = Probe::Known(vec![
+            info(GpuVendor::Amd, GpuKind::Integrated),
+            info(GpuVendor::Nvidia, GpuKind::Discrete),
+        ]);
+        assert!(radeon_reads(
+            &[card(igpu, false, Some(false))],
+            &hybrid,
+            RadeonSetting::AntiLag
+        )
+        .is_empty());
+        // Only an APU: it is the one games run on.
+        let apu = Probe::Known(vec![info(GpuVendor::Amd, GpuKind::Integrated)]);
+        assert_eq!(
+            pnps(radeon_reads(
+                &[card(igpu, false, Some(false))],
+                &apu,
+                RadeonSetting::AntiLag
+            ))
+            .len(),
+            1
+        );
+        // A Radeon card: only it, and not a card without Anti-Lag.
+        let both = [card(igpu, false, Some(false)), card(dgpu, true, Some(true))];
+        let reads = radeon_reads(&both, &apu, RadeonSetting::AntiLag);
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].current, crate::catalog::ops::OpValue::Bool(true));
+        assert!(radeon_reads(&[card(dgpu, true, None)], &apu, RadeonSetting::AntiLag).is_empty());
+        // A path that is not an AMD card on PCI never becomes a place.
+        assert!(radeon_reads(
+            &[card(r"ROOT\X", true, Some(false))],
+            &apu,
+            RadeonSetting::AntiLag
+        )
+        .is_empty());
+    }
 
     #[test]
     fn a_field_is_set_and_removed_without_touching_the_rest() {

@@ -257,8 +257,40 @@ export const SAMPLE_CHECKLIST: Finding_Serialize[] = [
   { finding: "refresh_below_max", display: 0, name: "Primary Display", current_hz: 120, max_hz: 144 },
 ];
 
+/** The operation types and the group added in the 2026-12-13 catalogue review. */
+export const REVIEW_ITEMS: PlanItem_Serialize[] = [
+  {
+    ...regItem("display.refresh-rate.max", "performance", ["power"]),
+    changes: [
+      {
+        target: { type: "display", device: "DISPLAY2", monitor: known("Test Monitor") },
+        current: { kind: "bool", value: false },
+        desired: { kind: "bool", value: true },
+        id: null,
+        selected: true,
+      },
+    ],
+  },
+  regItem("privacy.advertising-id.off", "privacy", []),
+];
+
+export const SEARCH_INDEXING_ITEM: PlanItem_Serialize = {
+  ...regItem("background.search-indexing.off", "performance", ["feature"]),
+  effect: "measured",
+  evidence: "B",
+  changes: [
+    {
+      target: { type: "service", name: "WSearch" },
+      current: { kind: "text", value: "auto" },
+      desired: { kind: "text", value: "disabled" },
+      id: null,
+      selected: true,
+    },
+  ],
+};
+
 export const CATALOG_INFO: TweakInfo[] = [
-  ...FOUR_OFFERED_ITEMS.map((item) => ({
+  ...[...FOUR_OFFERED_ITEMS, ...REVIEW_ITEMS, SEARCH_INDEXING_ITEM].map((item) => ({
     id: item.tweak,
     group: item.group,
     costs: item.costs,
@@ -286,7 +318,8 @@ export type ScenarioId =
   | "mixed-8-plus-1"
   | "only-matched"
   | "only-not-applicable"
-  | "unknown-settings";
+  | "unknown-settings"
+  | "catalog-review";
 
 function rebootRank(reboot: Reboot): number {
   return reboot === "required" ? 2 : reboot === "sign_out" ? 1 : 0;
@@ -392,6 +425,11 @@ export function buildScenarioPlans(scenario: ScenarioId, excluded: Set<string>):
       optimizedItems = [];
       optimizedSkipped = UNKNOWN_SKIPPED;
       allInExtra = [];
+      break;
+    case "catalog-review":
+      optimizedItems = REVIEW_ITEMS;
+      optimizedSkipped = [];
+      allInExtra = [SEARCH_INDEXING_ITEM];
       break;
   }
 

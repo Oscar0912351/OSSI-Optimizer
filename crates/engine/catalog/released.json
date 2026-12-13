@@ -1,4 +1,336 @@
 {
-  "catalog_version": 0,
-  "tweaks": {}
+  "catalog_version": 1,
+  "tweaks": {
+    "apps.remove.clipchamp": [
+      {
+        "family": "Clipchamp.Clipchamp_yxz26nhyzhsrt",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.copilot": [
+      {
+        "family": "Microsoft.Copilot_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.feedback-hub": [
+      {
+        "family": "Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.m365-copilot": [
+      {
+        "family": "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.news": [
+      {
+        "family": "Microsoft.BingNews_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.outlook": [
+      {
+        "family": "Microsoft.OutlookForWindows_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.quick-assist": [
+      {
+        "family": "MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.solitaire": [
+      {
+        "family": "Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.sticky-notes": [
+      {
+        "family": "Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.teams": [
+      {
+        "family": "MSTeams_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.todo": [
+      {
+        "family": "Microsoft.Todos_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "apps.remove.weather": [
+      {
+        "family": "Microsoft.BingWeather_8wekyb3d8bbwe",
+        "installed": false,
+        "type": "app_package"
+      }
+    ],
+    "background.defender-scan.low-priority": [
+      {
+        "name": "EnableLowCpuPriority",
+        "type": "defender_preference",
+        "value": true
+      }
+    ],
+    "background.edge.background-mode.off": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "BackgroundModeEnabled",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "background.edge.startup-boost.off": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "StartupBoostEnabled",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "background.startup-apps": [
+      {
+        "enabled": false,
+        "type": "startup_entry"
+      }
+    ],
+    "background.store-apps.off": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
+        "name": "LetAppsRunInBackground",
+        "type": "registry_value",
+        "value": {
+          "dword": 2
+        }
+      }
+    ],
+    "background.widgets.off": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Policies\\Microsoft\\Dsh",
+        "name": "AllowNewsAndInterests",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "comfort.mouse-acceleration.off": [
+      {
+        "hive": "user",
+        "key": "Control Panel\\Mouse",
+        "name": "MouseSpeed",
+        "type": "registry_value",
+        "value": {
+          "string": "0"
+        }
+      },
+      {
+        "hive": "user",
+        "key": "Control Panel\\Mouse",
+        "name": "MouseThreshold1",
+        "type": "registry_value",
+        "value": {
+          "string": "0"
+        }
+      },
+      {
+        "hive": "user",
+        "key": "Control Panel\\Mouse",
+        "name": "MouseThreshold2",
+        "type": "registry_value",
+        "value": {
+          "string": "0"
+        }
+      }
+    ],
+    "comfort.uac.no-prompt": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+        "name": "ConsentPromptBehaviorAdmin",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "gaming.background-recording.off": [
+      {
+        "default": {
+          "dword": 0
+        },
+        "hive": "user",
+        "key": "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+        "name": "HistoricalCaptureEnabled",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "gaming.game-mode.on": [
+      {
+        "default": {
+          "dword": 1
+        },
+        "hive": "user",
+        "key": "Software\\Microsoft\\GameBar",
+        "name": "AutoGameModeEnabled",
+        "type": "registry_value",
+        "value": {
+          "dword": 1
+        }
+      }
+    ],
+    "gaming.hags.on": [
+      {
+        "hive": "machine",
+        "key": "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "name": "HwSchMode",
+        "type": "registry_value",
+        "value": {
+          "dword": 2
+        }
+      }
+    ],
+    "gaming.windowed-optimizations.on": [
+      {
+        "field": "SwapEffectUpgradeEnable",
+        "hive": "user",
+        "key": "Software\\Microsoft\\DirectX\\UserGpuPreferences",
+        "name": "DirectXUserGlobalSettings",
+        "type": "registry_string_field",
+        "value": "1"
+      }
+    ],
+    "network.eee.off": [
+      {
+        "class": "net",
+        "keyword": "*EEE",
+        "type": "device_setting",
+        "value": "0"
+      }
+    ],
+    "network.interrupt-moderation.off": [
+      {
+        "class": "net",
+        "keyword": "*InterruptModeration",
+        "type": "device_setting",
+        "value": "0"
+      }
+    ],
+    "power.mode.best-performance": [
+      {
+        "mode": "best_performance",
+        "source": "ac",
+        "type": "power_mode"
+      }
+    ],
+    "power.plan.performance": [
+      {
+        "base": "high_performance",
+        "scheme": "7766d901-dd51-4012-af0f-e05a1ed66aff",
+        "type": "power_scheme"
+      }
+    ],
+    "security.bitlocker.off": [
+      {
+        "decrypted": true,
+        "drive": "system",
+        "type": "disk_encryption"
+      }
+    ],
+    "security.defender-realtime.off": [
+      {
+        "hive": "machine",
+        "key": "SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection",
+        "name": "DisableRealtimeMonitoring",
+        "type": "registry_value",
+        "value": {
+          "dword": 1
+        }
+      }
+    ],
+    "security.memory-integrity.off": [
+      {
+        "hive": "machine",
+        "key": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard",
+        "name": "EnableVirtualizationBasedSecurity",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      },
+      {
+        "hive": "machine",
+        "key": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
+        "name": "Enabled",
+        "type": "registry_value",
+        "value": {
+          "dword": 0
+        }
+      }
+    ],
+    "security.vmp.off": [
+      {
+        "enabled": false,
+        "name": "VirtualMachinePlatform",
+        "type": "optional_feature"
+      }
+    ],
+    "storage.optimize-schedule.on": [
+      {
+        "enabled": true,
+        "path": "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag",
+        "type": "scheduled_task"
+      }
+    ],
+    "storage.trim.on": [
+      {
+        "enabled": true,
+        "filesystem": "ntfs",
+        "setting": "delete_notify",
+        "type": "volume_setting"
+      }
+    ],
+    "ui.visual-effects.best-performance": [
+      {
+        "hive": "user",
+        "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects",
+        "name": "VisualFXSetting",
+        "type": "registry_value",
+        "value": {
+          "dword": 2
+        }
+      }
+    ]
+  }
 }

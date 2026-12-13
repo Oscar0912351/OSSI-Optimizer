@@ -121,3 +121,26 @@ sources = [
 type = "defender_preference"
 name = "EnableLowCpuPriority"
 value = true
+
+# The indexer behind Windows Search (plan/research). Search in file contents
+# and in Outlook stops working; file names are still found, more slowly.
+[[tweak]]
+id = "background.search-indexing.off"
+test = "plan/research/background.search-indexing.off.md"
+tier = "allin"
+group = "performance"
+costs = ["feature"]
+evidence = "B"
+effect = "measured"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration",
+    "https://wiki.boosterx.org/en/settings/basic/windows-search-indexing/",
+    "https://zirulab.org/en/articles/everything-windows-search-index-coverage-latency-case-study-5",
+]
+
+[[tweak.op]]
+type = "service"
+name = "WSearch"
+startup = "disabled"

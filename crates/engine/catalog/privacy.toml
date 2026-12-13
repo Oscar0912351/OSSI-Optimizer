@@ -1,0 +1,318 @@
+# Privacy and noise (B47, 03 §4.10). Shown on their own and never counted as
+# an improvement. The requirement is not a performance effect but that
+# Microsoft documents that the setting does what the text says. Where
+# Settings has its own switch, that value is written, not a policy, so
+# Windows does not show "managed by your organization".
+
+[[tweak]]
+id = "privacy.advertising-id.off"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo'
+name = "Enabled"
+value = { dword = 0 }
+
+[[tweak]]
+id = "privacy.diagnostic-data.required"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+]
+
+# "Send optional diagnostic data" in Settings. 1 is required data only; 0
+# (Enterprise) sends even less and is left alone.
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection'
+name = "AllowTelemetry"
+value = { dword = 1 }
+accept = [{ dword = 0 }]
+
+# "Tailored experiences" in Settings.
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\Privacy'
+name = "TailoredExperiencesWithDiagnosticDataEnabled"
+value = { dword = 0 }
+
+# "Feedback frequency": never.
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Siuf\Rules'
+name = "NumberOfSIUFInPeriod"
+value = { dword = 0 }
+
+[[tweak]]
+id = "privacy.activity-history.off"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "EnableActivityFeed"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "PublishUserActivities"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "UploadUserActivities"
+value = { dword = 0 }
+
+# Suggestions, tips and promoted apps in Start, Settings and notifications.
+# The values are the ones Microsoft lists for the default user in its VDI
+# guide.
+[[tweak]]
+id = "privacy.suggestions.off"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SystemPaneSuggestionsEnabled"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-338388Enabled"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-338389Enabled"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-338393Enabled"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-353694Enabled"
+value = { dword = 0 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-353696Enabled"
+value = { dword = 0 }
+
+[[tweak]]
+id = "privacy.typing-data.off"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\InputPersonalization'
+name = "RestrictImplicitTextCollection"
+value = { dword = 1 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\InputPersonalization'
+name = "RestrictImplicitInkCollection"
+value = { dword = 1 }
+
+# Telemetry tasks from Microsoft's own list of tasks that can be turned off
+# (the VDI guide). A task this Windows build does not have is skipped.
+[[tweak]]
+id = "privacy.telemetry-tasks.off"
+tier = "optimized"
+group = "privacy"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration",
+]
+
+[[tweak.op]]
+type = "scheduled_task"
+path = '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator'
+enabled = false
+
+[[tweak.op]]
+type = "scheduled_task"
+path = '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+enabled = false
+
+[[tweak]]
+id = "privacy.web-search.off"
+test = "plan/research/privacy.web-search.off.md"
+tier = "allin"
+group = "privacy"
+costs = ["feature"]
+evidence = "B"
+effect = "documented"
+reboot = "sign_out"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer",
+    "https://github.com/Raphire/Win11Debloat/wiki/Features",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Policies\Microsoft\Windows\Explorer'
+name = "DisableSearchBoxSuggestions"
+value = { dword = 1 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\Search'
+name = "BingSearchEnabled"
+value = { dword = 0 }
+
+[[tweak]]
+id = "privacy.online-speech.off"
+tier = "allin"
+group = "privacy"
+costs = ["feature"]
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy'
+name = "HasAccepted"
+value = { dword = 0 }
+# Online speech recognition is off until the user accepts it.
+default = { dword = 0 }
+
+[[tweak]]
+id = "privacy.error-reporting.off"
+tier = "allin"
+group = "privacy"
+costs = ["feature"]
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = ["https://learn.microsoft.com/en-us/windows/win32/wer/wer-settings"]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+name = "Disabled"
+value = { dword = 1 }
+default = { dword = 0 }
+
+# Recall is an optional Windows component. Only offered where it is turned
+# on; a PC without it has nothing to change.
+[[tweak]]
+id = "privacy.recall.off"
+tier = "allin"
+group = "privacy"
+costs = ["feature"]
+evidence = "A"
+effect = "documented"
+reboot = "required"
+lifecycle = "active"
+sources = ["https://learn.microsoft.com/en-us/windows/client-management/manage-recall"]
+
+[[tweak.op]]
+type = "optional_feature"
+name = "Recall"
+enabled = false
+
+# The telemetry service itself. In our own measurement it is one service and
+# one process fewer.
+[[tweak]]
+id = "privacy.telemetry-service.off"
+test = "plan/research/privacy.telemetry-service.off.md"
+tier = "allin"
+group = "privacy"
+costs = ["feature"]
+evidence = "B"
+effect = "measured"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration",
+    "https://wiki.boosterx.org/en/windows-research/registry/placebo-knobs/",
+]
+
+[[tweak.op]]
+type = "service"
+name = "DiagTrack"
+startup = "disabled"
