@@ -302,20 +302,9 @@ export function Report({ report, context }: Props) {
             </button>
           )}
           {hasIssues ? (
-            <>
-              <button className="cta" onClick={jumpToIssues}>
-                {en.report.viewIssues} <Arrow />
-              </button>
-              {context === "history" ? (
-                <button className="btn glass lg" onClick={closeHistoryRun}>
-                  {en.report.backToHistory}
-                </button>
-              ) : (
-                <button className="btn glass lg" onClick={() => void backToStart()}>
-                  {en.report.done}
-                </button>
-              )}
-            </>
+            <button className="cta" onClick={jumpToIssues}>
+              {en.report.viewIssues} <Arrow />
+            </button>
           ) : context === "history" ? (
             <button className="btn glass lg" onClick={closeHistoryRun}>
               {en.report.backToHistory}
@@ -326,10 +315,24 @@ export function Report({ report, context }: Props) {
             </button>
           )}
         </div>
-        {context === "run" && (
-          <button className="link back-link" onClick={() => void scanThisPc()}>
-            {en.report.scanAgain}
-          </button>
+        {(hasIssues || context === "run") && (
+          <div className="links">
+            {hasIssues &&
+              (context === "history" ? (
+            <button className="link" onClick={closeHistoryRun}>
+              {en.report.backToHistory}
+            </button>
+          ) : (
+            <button className="link" onClick={() => void backToStart()}>
+              {en.report.done}
+            </button>
+          ))}
+            {context === "run" && (
+              <button className="link" onClick={() => void scanThisPc()}>
+                {en.report.scanAgain}
+              </button>
+            )}
+          </div>
         )}
       </Under>
       <Sheet title={en.report.when(planName(run.plan), date)} sub={sentences.join(" ")}>

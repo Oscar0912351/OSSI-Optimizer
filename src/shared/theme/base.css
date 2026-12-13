@@ -1049,8 +1049,12 @@ ul {
   }
 
   .pc {
-    grid-template-columns: minmax(0, 1fr);
+    gap: 0 22px;
     padding: 0 24px 20px;
+  }
+
+  .kv {
+    grid-template-columns: 80px minmax(0, 1fr);
   }
 
   .mt .d {

@@ -101,7 +101,7 @@ function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
         )
       }
     >
-      <div className="list">
+      <div className="list clip">
         {screen.error && (
           <ErrorFlag
             error={screen.error}

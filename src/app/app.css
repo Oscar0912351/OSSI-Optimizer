@@ -362,6 +362,15 @@ button.dc:focus-visible {
   margin-top: 14px;
 }
 
+/* Quieter ways out under the actions: one primary and one secondary button at most. */
+.under .links {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 22px;
+}
+
 .hint {
   color: var(--dim);
   font-size: 13.5px;
@@ -695,14 +704,73 @@ button.acct:hover {
     --ug: 20px;
   }
 
-  .stage[data-layout="side"] {
-    --dy: 32cqh;
-    --d: min(44cqh, calc(var(--sx) - 96px), 270px);
-    --ug: 14px;
-  }
-
   .sh {
     padding: 16px 24px 10px;
+  }
+}
+
+/*
+ * A window that is not maximised (1120 × 720 by default, down to 900 × 600): the dial column narrows
+ * and the sheet gets the room. The dial and what stands under it are centred together in the height.
+ */
+@container (max-width: 1279px) or (max-height: 779px) {
+  .stage[data-layout="side"] {
+    --sx: clamp(312px, 32cqw, 360px);
+    --d: min(42cqh, calc(var(--sx) - 72px), 280px);
+    --uh: 220px;
+    --dy: calc(var(--d) / 2 + max(76px, 50cqh + 20px - (var(--d) + var(--uh)) / 2));
+    --ug: 16px;
+    --uw: calc(var(--sx) - 32px);
+  }
+
+  .spec {
+    display: none;
+  }
+
+  .under .cta,
+  .under .acts {
+    margin-top: 16px;
+  }
+
+  .facts {
+    margin-top: 10px;
+    gap: 3px 14px;
+    font-size: 12px;
+  }
+
+  .measure-opt {
+    margin-top: 10px;
+  }
+
+  .under .back-link,
+  .under .links {
+    margin-top: 12px;
+  }
+
+  .under .acts .cta,
+  .under .acts .btn.lg {
+    height: 44px;
+    padding: 0 18px;
+    font-size: 14px;
+  }
+
+  .under .acts .cta {
+    gap: 10px;
+  }
+
+  /* One line per change; the whole text and the details open with the row. */
+  .clip .row:has(> button.t):not(.open) > .b {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .flag {
+    padding: 9px 14px;
+  }
+
+  .flag.info:not(:has(b)) {
+    padding: 7px 14px;
   }
 }
 
