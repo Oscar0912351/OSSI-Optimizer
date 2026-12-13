@@ -28,6 +28,7 @@ function Named({ items }: { items: PlanItem_Serialize[] }) {
 /** 04 §8: one confirmation for All in, never one per tweak. What cannot be undone is always shown. */
 export function ConfirmAllIn({ plans, onClose }: { plans: Plans_Serialize; onClose: () => void }) {
   const applyPlan = useFlow((s) => s.applyPlan);
+  const busy = useFlow((s) => s.excluded.saving || (s.screen.name === "plan_ready" && (s.screen.saving || s.screen.stale)));
   const plan = plans.all_in;
   const selected = plan.items.filter((i) => i.selected);
   const irreversible = selected.filter((i) => i.costs.includes("irreversible"));
@@ -69,7 +70,7 @@ export function ConfirmAllIn({ plans, onClose }: { plans: Plans_Serialize; onClo
         <button className="btn glass md" autoFocus onClick={onClose}>
           {en.confirm.cancel}
         </button>
-        <button className="cta sm" onClick={() => void applyPlan("all_in")}>
+        <button className="cta sm" disabled={busy || plan.summary.changes === 0} onClick={() => void applyPlan("all_in", plan.revision)}>
           {en.confirm.apply} <Arrow />
         </button>
       </div>

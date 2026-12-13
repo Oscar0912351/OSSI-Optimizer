@@ -3,6 +3,7 @@ import { duration, planName } from "../shared/format";
 import { en } from "../shared/i18n/en";
 import type { DialModel, Seg } from "../shared/ui/Dial";
 import { bucketOf } from "../screens/report/status";
+import { planOutcome } from "../screens/plans/planText";
 import type { HistoryState, Page, Screen } from "./store";
 
 /** The scan steps, in the order the engine reports them (02 §8). */
@@ -167,13 +168,18 @@ function screenDial(screen: Screen, scanThisPc: () => void, measure: boolean): D
       return countdownDial(en.measure.title, screen.progress, 30, 30);
     case "plan_ready": {
       const plan = screen.view === "optimized" ? screen.plans.optimized : screen.plans.all_in;
+      const outcome = planOutcome(plan, screen.view, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
       const changes = plan.summary.changes;
+      const unit = outcome.kind === "none_selected" ? en.plans.selectedChanges(changes) : en.plans.changes(changes);
+      const dialLabel = outcome.empty
+        ? label(planName(screen.view), outcome.ctaLabel)
+        : label(planName(screen.view), String(changes), unit);
       return {
         layout: "side",
-        tone: changes > 0 ? "ember" : "dark",
+        tone: outcome.empty ? "dark" : "ember",
         segs: planSegs(plan),
-        center: { kind: "count", value: String(changes), unit: en.plans.changes(changes) },
-        label: label(planName(screen.view), String(changes), en.plans.changes(changes)),
+        center: { kind: "count", value: String(changes), unit },
+        label: dialLabel,
       };
     }
     case "applying":

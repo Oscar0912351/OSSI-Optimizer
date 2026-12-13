@@ -264,6 +264,7 @@ pub(crate) fn run_plan(
         &scan,
         kind,
         &excluded,
+        None,
         &Cancel::new(),
         |_| {},
     )
@@ -297,6 +298,7 @@ fn a_plan_is_snapshotted_written_verified_and_saved() {
         &scan,
         PlanKind::Optimized,
         &[],
+        None,
         &Cancel::new(),
         |update| match update {
             ApplyUpdate::Started(run) => assert_eq!(run.items.len(), 2),
@@ -397,6 +399,7 @@ fn a_scan_from_another_catalogue_is_refused() {
         &scan,
         PlanKind::Optimized,
         &[],
+        None,
         &Cancel::new(),
         |_| {},
     );
@@ -491,6 +494,7 @@ fn a_cancelled_run_leaves_the_rest_untouched() {
         &scan,
         PlanKind::Optimized,
         &[],
+        None,
         &cancel,
         |_| {},
     )
@@ -513,6 +517,7 @@ fn interrupted(fake: &mut Fake) -> (TempStore, Catalog, String) {
             &scan,
             PlanKind::Optimized,
             &["test.a".to_owned()],
+            None,
             &Cancel::new(),
             |_| {},
         )
@@ -700,6 +705,7 @@ fn ownership_follows_the_four_cases() {
         &first_scan,
         PlanKind::Optimized,
         &[],
+        None,
         &Cancel::new(),
         |_| {},
     )
@@ -912,4 +918,163 @@ fn the_after_measurement_needs_a_before_and_a_finished_run() {
         After::Nothing,
         "an undone run is not measured after"
     );
+}
+
+#[test]
+fn set_excluded_updates_preferences_atomically_and_preserves_state_on_error() {
+    let temp = temp_store();
+    let catalog = catalog();
+
+    let saved = set_excluded(
+        &temp.store,
+        &catalog,
+        &["test.a".into(), "test.a".into(), "test.b/StartupApp".into()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        saved.excluded.iter().cloned().collect::<Vec<_>>(),
+        vec!["test.a", "test.b/StartupApp"]
+    );
+
+    // Invalid entry in a batch leaves previous preferences intact on disk.
+    let err = set_excluded(
+        &temp.store,
+        &catalog,
+        &["test.b".into(), "unknown.tweak".into()],
+        true,
+    );
+    assert_eq!(
+        err,
+        Err(ApplyError::InvalidExclusion {
+            id: "unknown.tweak".into()
+        })
+    );
+    assert_eq!(temp.store.preferences().unwrap(), saved);
+
+    // Lock contention rejects the update without modifying preferences.
+    let guard = temp.store.lock().unwrap();
+    let locked = set_excluded(&temp.store, &catalog, &["test.a".into()], false);
+    assert!(matches!(
+        locked,
+        Err(ApplyError::Store {
+            store: StoreError::Busy
+        })
+    ));
+    drop(guard);
+    assert_eq!(temp.store.preferences().unwrap(), saved);
+
+    // Removing all exclusions in one batch works.
+    let cleared = set_excluded(
+        &temp.store,
+        &catalog,
+        &["test.a".into(), "test.b/StartupApp".into()],
+        false,
+    )
+    .unwrap();
+    assert!(cleared.excluded.is_empty());
+    assert!(temp.store.preferences().unwrap().excluded.is_empty());
+
+    // Simulated file-write failure leaves existing preferences untouched.
+    set_excluded(&temp.store, &catalog, &["test.a".into()], true).unwrap();
+    let blocked_dir = temp.path.join("preferences.json.tmp");
+    std::fs::create_dir_all(&blocked_dir).unwrap();
+    let write_failed = set_excluded(&temp.store, &catalog, &["test.b".into()], true);
+    assert!(matches!(write_failed, Err(ApplyError::Store { .. })));
+    std::fs::remove_dir_all(&blocked_dir).unwrap();
+    assert_eq!(
+        temp.store
+            .preferences()
+            .unwrap()
+            .excluded
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["test.a"]
+    );
+}
+
+#[test]
+fn apply_rejects_mismatched_plan_revision_without_writes_or_runs() {
+    let temp = temp_store();
+    let catalog = catalog();
+    let mut fake = Fake::default();
+    let scan = scan(&catalog, &mut fake);
+    let reviewed = crate::planner::build_plans(&scan, &catalog, &Preferences::default());
+
+    // Preferences change between preview and apply.
+    set_excluded(&temp.store, &catalog, &["test.b".into()], true).unwrap();
+
+    let mut points = Points::default();
+    let err = apply(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &mut points,
+        &scan,
+        PlanKind::Optimized,
+        &[],
+        Some(&reviewed.optimized.revision),
+        &Cancel::new(),
+        |_| {},
+    );
+    let updated = crate::planner::build_plans(&scan, &catalog, &temp.store.preferences().unwrap());
+    assert_eq!(
+        err,
+        Err(ApplyError::PlanChanged {
+            expected: reviewed.optimized.revision.clone(),
+            actual: updated.optimized.revision.clone(),
+        })
+    );
+    assert!(fake.writes.is_empty());
+    assert!(points.begun.is_empty());
+    assert!(temp.store.runs().unwrap().is_empty());
+
+    // Applying with the refreshed revision succeeds and writes only the selected tweak.
+    let run = apply(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &mut points,
+        &scan,
+        PlanKind::Optimized,
+        &[],
+        Some(&updated.optimized.revision),
+        &Cancel::new(),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(run.items.len(), 1);
+    assert_eq!(run.items[0].tweak, "test.a");
+    assert_eq!(status(&run, "test.a"), ItemStatus::Applied);
+}
+
+#[test]
+fn apply_recovers_interrupted_run_even_when_plan_revision_mismatches() {
+    let mut fake = Fake {
+        die_on_write: Some(2),
+        ..Fake::default()
+    };
+    let (temp, catalog, old_id) = interrupted(&mut fake);
+    fake.die_on_write = None;
+    let scan = scan(&catalog, &mut fake);
+    let mut points = Points::default();
+
+    let err = apply(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &mut points,
+        &scan,
+        PlanKind::Optimized,
+        &[],
+        Some("stale-revision"),
+        &Cancel::new(),
+        |_| {},
+    );
+    assert!(matches!(err, Err(ApplyError::PlanChanged { .. })));
+    assert_eq!(stored(&temp, &old_id).state, RunState::Interrupted);
+    assert_eq!(fake.value("B1"), OpValue::Absent);
+    assert_eq!(temp.store.runs().unwrap().len(), 1);
+    assert!(points.begun.is_empty());
 }

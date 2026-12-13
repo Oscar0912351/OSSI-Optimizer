@@ -506,3 +506,107 @@ fn every_condition_field_exists_in_every_fixed_profile() {
         }
     }
 }
+
+#[test]
+fn plan_revision_is_deterministic_and_tracks_selection_and_scan_identity() {
+    let catalog = Catalog::embedded().unwrap();
+    let scan_a = scan_of(profile("amd_desktop"), &catalog, false);
+    let mut scan_b = scan_a.clone();
+    scan_b.scan_id = "other-scan".into();
+
+    let first = build_plans(&scan_a, &catalog, &Preferences::default());
+    let second = build_plans(&scan_a, &catalog, &Preferences::default());
+    assert_eq!(first.optimized.revision, second.optimized.revision);
+    assert_eq!(first.all_in.revision, second.all_in.revision);
+    assert_eq!(first.optimized.revision.len(), 64);
+    assert_ne!(first.optimized.revision, first.all_in.revision);
+
+    let other_scan = build_plans(&scan_b, &catalog, &Preferences::default());
+    assert_ne!(first.optimized.revision, other_scan.optimized.revision);
+
+    let first_tweak = first.optimized.items[0].tweak.clone();
+    let mut prefs = Preferences::default();
+    prefs.excluded.insert(first_tweak.clone());
+    let with_pref = build_plans(&scan_a, &catalog, &prefs);
+    assert_ne!(first.optimized.revision, with_pref.optimized.revision);
+
+    // Selecting with no extra exclusions preserves the saved deselections and
+    // yields the exact same revision the user reviewed.
+    let selected = select(&with_pref, &catalog, PlanKind::Optimized, &[]).unwrap();
+    assert_eq!(selected.revision, with_pref.optimized.revision);
+    assert!(selected.items.iter().all(|i| i.tweak != first_tweak));
+
+    // Selecting with the same exclusion passed explicitly matches the revision.
+    let explicit = select(
+        &first,
+        &catalog,
+        PlanKind::Optimized,
+        std::slice::from_ref(&first_tweak),
+    )
+    .unwrap();
+    assert_eq!(explicit.revision, with_pref.optimized.revision);
+
+    // A new startup sub-entry changes the revision.
+    let mut scan_extra = scan_a.clone();
+    let startup_state = scan_extra
+        .states
+        .iter_mut()
+        .find(|s| s.tweak == "background.startup-apps")
+        .unwrap();
+    let mut extra = startup_state.ops[0].clone();
+    extra.target = Target::StartupEntry(StartupEntry {
+        id: "run-user:ExtraApp".into(),
+        name: "ExtraApp".into(),
+        location: StartupLocation::RunUser,
+        publisher: None,
+    });
+    startup_state.ops.push(extra);
+    let with_extra_entry = build_plans(&scan_extra, &catalog, &Preferences::default());
+    assert_ne!(first.all_in.revision, with_extra_entry.all_in.revision);
+}
+
+#[test]
+fn batch_update_excluded_validates_all_ids_before_mutating() {
+    let catalog = Catalog::embedded().unwrap();
+    let mut prefs = Preferences::default();
+    prefs.excluded.insert("legacy.removed.tweak".into());
+
+    // Invalid id in the batch rejects everything without mutating prefs.
+    let valid_id = catalog.tweaks[0].id.clone();
+    let bad = update_excluded(
+        &mut prefs,
+        &catalog,
+        &[valid_id.clone(), "does.not.exist".into()],
+        true,
+    );
+    assert_eq!(
+        bad,
+        Err(PlanError::InvalidExclusion {
+            id: "does.not.exist".into()
+        })
+    );
+    assert!(!prefs.excluded.contains(&valid_id));
+    assert!(prefs.excluded.contains("legacy.removed.tweak"));
+
+    // Duplicates and startup sub-entries work in one batch.
+    let startup_entry = format!("{valid_id}/OneDrive");
+    update_excluded(
+        &mut prefs,
+        &catalog,
+        &[valid_id.clone(), valid_id.clone(), startup_entry.clone()],
+        true,
+    )
+    .unwrap();
+    assert!(prefs.excluded.contains(&valid_id));
+    assert!(prefs.excluded.contains(&startup_entry));
+
+    // Removing both known and legacy exclusions works in one batch.
+    update_excluded(
+        &mut prefs,
+        &catalog,
+        &[valid_id, startup_entry, "legacy.removed.tweak".into()],
+        false,
+    )
+    .unwrap();
+    assert!(prefs.excluded.is_empty());
+}

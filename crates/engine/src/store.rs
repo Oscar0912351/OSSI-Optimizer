@@ -210,6 +210,25 @@ impl Store {
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), StoreError> {
         write_json(&self.root.join(PREFERENCES), preferences)
     }
+
+    /// Reads, validates/updates and writes `preferences.json` once under the
+    /// machine-wide lock. Any error before the write leaves the file untouched.
+    pub fn update_preferences<E>(
+        &self,
+        update: impl FnOnce(&mut Preferences) -> Result<(), E>,
+    ) -> Result<Preferences, E>
+    where
+        E: From<StoreError>,
+    {
+        let _lock = self.lock()?;
+        let mut preferences = self.preferences()?;
+        let before = preferences.clone();
+        update(&mut preferences)?;
+        if preferences != before {
+            self.save_preferences(&preferences)?;
+        }
+        Ok(preferences)
+    }
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreError> {

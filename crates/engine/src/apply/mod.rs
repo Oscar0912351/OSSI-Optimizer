@@ -21,7 +21,7 @@ pub use undo::{undo, undo_all, UndoItem, UndoReport};
 use crate::catalog::{Catalog, Cost, OpRead, OpValue, Operation, Reboot, Target, Tweak};
 use crate::measure::{Cancel, Measurement, Phase};
 use crate::ops::OpReader;
-use crate::planner::{self, Plan, PlanError, PlanItem, PlanKind};
+use crate::planner::{self, Plan, PlanError, PlanItem, PlanKind, Preferences};
 use crate::profile::{Probe, RebootReason, SystemProfile, UnknownReason};
 use crate::run::{
     new_run_id, Created, FailReason, ItemStatus, OpError, OpPhase, OpSnapshot, RestorePoint, Run,
@@ -105,6 +105,10 @@ pub enum ApplyError {
     PendingReboot { run: String },
     #[error("`{id}` is not in the plan")]
     NotInPlan { id: String },
+    #[error("`{id}` is not a valid deselection")]
+    InvalidExclusion { id: String },
+    #[error("the plan changed before it could be applied; review the updated plan and try again")]
+    PlanChanged { expected: String, actual: String },
     #[error("there is no run {id}")]
     UnknownRun { id: String },
     #[error("`{id}` is not in run {run}")]
@@ -125,8 +129,22 @@ impl From<PlanError> for ApplyError {
     fn from(error: PlanError) -> Self {
         match error {
             PlanError::NotInPlan { id } => ApplyError::NotInPlan { id },
+            PlanError::InvalidExclusion { id } => ApplyError::InvalidExclusion { id },
         }
     }
+}
+
+/// Validates and updates a batch of saved deselections atomically under the
+/// machine-wide store lock (B27, B33).
+pub fn set_excluded(
+    store: &Store,
+    catalog: &Catalog,
+    ids: &[String],
+    excluded: bool,
+) -> Result<Preferences, ApplyError> {
+    store.update_preferences(|prefs| {
+        planner::update_excluded(prefs, catalog, ids, excluded).map_err(ApplyError::from)
+    })
 }
 
 /// Shown before confirming; neither stops the run (05 §3).
@@ -542,7 +560,9 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
 }
 
 /// Applies the chosen plan (05). The plan is built again from the scan the
-/// user saw (04 §12), with exactly the given deselections.
+/// user saw (04 §12), with its saved deselections plus any extra `excluded`.
+/// When `expected_revision` is given, it is checked under the store lock
+/// before any run file, restore point or write is made.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     store: &Store,
@@ -552,6 +572,7 @@ pub fn apply(
     scan: &ScanResult,
     kind: PlanKind,
     excluded: &[String],
+    expected_revision: Option<&str>,
     cancel: &Cancel,
     mut on_update: impl FnMut(ApplyUpdate<'_>),
 ) -> Result<Run, ApplyError> {
@@ -578,6 +599,14 @@ pub fn apply(
     }
     let plans = planner::build_plans(scan, catalog, &store.preferences()?);
     let plan = planner::select(&plans, catalog, kind, excluded)?;
+    if let Some(expected) = expected_revision {
+        if plan.revision != expected {
+            return Err(ApplyError::PlanChanged {
+                expected: expected.to_owned(),
+                actual: plan.revision,
+            });
+        }
+    }
     let order = ordered(&plan, catalog);
 
     let started = OffsetDateTime::now_utc();

@@ -6,7 +6,7 @@ import { Arrow } from "../../shared/ui/icons";
 import { Dot, ErrorFlag, Facts, Group, Segmented, Sheet, Switch, Under } from "../../shared/ui/parts";
 import { useFlow, type Screen } from "../../app/store";
 import { Details } from "./Details";
-import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planFacts, skipHeading } from "./planText";
+import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planOutcome, skipHeading } from "./planText";
 
 type PlanScreen = Extract<Screen, { name: "plan_ready" }>;
 
@@ -32,22 +32,25 @@ export function Plans({ screen }: { screen: PlanScreen }) {
   const setPlansView = useFlow((s) => s.setPlansView);
   const applyPlan = useFlow((s) => s.applyPlan);
   const setOverlay = useFlow((s) => s.setOverlay);
+  const excludedSaving = useFlow((s) => s.excluded.saving);
   const kind = screen.view;
   const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
-  const empty = plan.summary.changes === 0 || (kind === "all_in" && screen.plans.all_in_adds_nothing);
+  const outcome = planOutcome(plan, kind, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
+  const blocked = outcome.empty || screen.saving || screen.stale || excludedSaving;
   return (
     <>
       <Under>
         <Segmented label={en.plans.choose} value={kind} options={KINDS} onChange={setPlansView} />
-        <Facts facts={planFacts(plan)} />
+        <Facts facts={outcome.facts} />
         {kind === "optimized" ? (
-          <button className="cta" disabled={empty || screen.saving} onClick={() => void applyPlan("optimized")}>
-            {empty ? en.plans.alreadyOptimized : en.plans.applyOptimized}
-            {!empty && <Arrow />}
+          <button className="cta" disabled={blocked} onClick={() => void applyPlan("optimized", plan.revision)}>
+            {outcome.ctaLabel}
+            {!outcome.empty && <Arrow />}
           </button>
         ) : (
-          <button className="cta" disabled={empty || screen.saving} onClick={() => setOverlay({ name: "confirm_all_in" })}>
-            {en.plans.reviewAllIn} <Arrow />
+          <button className="cta" disabled={blocked} onClick={() => setOverlay({ name: "confirm_all_in" })}>
+            {outcome.ctaLabel}
+            {!outcome.empty && <Arrow />}
           </button>
         )}
       </Under>
@@ -71,21 +74,15 @@ function uncheckedIds(items: PlanItem_Serialize[], catalogRequires: (id: string)
 
 function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
   const scanThisPc = useFlow((s) => s.scanThisPc);
+  const refreshPlan = useFlow((s) => s.refreshPlan);
   const [showSkipped, setShowSkipped] = useState(false);
   const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
+  const outcome = planOutcome(plan, kind, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
   const left = plan.skipped.length + screen.plans.checklist.length;
-  const say =
-    kind === "optimized"
-      ? plan.summary.changes === 0
-        ? en.plans.alreadyOptimizedBody
-        : en.plans.optimizedSay
-      : screen.plans.all_in_adds_nothing
-        ? en.plans.allInAddsNothing
-        : en.plans.allInSay;
   return (
     <Sheet
       title={planName(kind)}
-      sub={say}
+      sub={outcome.summaryLine}
       busy={screen.saving}
       aside={
         left > 0 && (
@@ -97,13 +94,41 @@ function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
       }
     >
       <div className="list">
-        {screen.error && <ErrorFlag error={screen.error} />}
+        {screen.error && (
+          <ErrorFlag
+            error={screen.error}
+            action={
+              screen.stale ? (
+                <button className="link" disabled={screen.saving} onClick={() => void refreshPlan()}>
+                  {en.plans.refreshPlan}
+                </button>
+              ) : undefined
+            }
+          />
+        )}
+        {!screen.error && screen.stale && (
+          <p className="flag info">
+            <span>{en.plans.planStale}</span>
+            <button className="link" disabled={screen.saving} onClick={() => void refreshPlan()}>
+              {en.plans.refreshPlan}
+            </button>
+          </p>
+        )}
+        {outcome.counts.unknown > 0 && !showSkipped && (
+          <p className="flag info">
+            <span>{en.plans.unknownWarning(outcome.counts.unknown)}</span>
+          </p>
+        )}
         {screen.warnings.map((warning) => (
           <p className="flag info" key={warning.warning}>
             <span>{warningText(warning)}</span>
           </p>
         ))}
-        {showSkipped ? <NotIncluded skipped={plan.skipped} screen={screen} /> : <Changes screen={screen} kind={kind} />}
+        {showSkipped ? (
+          <NotIncluded skipped={plan.skipped} screen={screen} />
+        ) : (
+          <Changes screen={screen} kind={kind} outcome={outcome} onOpenSkipped={left > 0 ? () => setShowSkipped(true) : undefined} />
+        )}
       </div>
       <div className="sf num">
         <span>{en.profile.scanned((screen.scan.duration_ms / 1000).toFixed(1))}</span>
@@ -116,7 +141,17 @@ function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
 }
 
 /** One plan, grouped, where the user can only switch changes off (04 §2). */
-function Changes({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
+function Changes({
+  screen,
+  kind,
+  outcome,
+  onOpenSkipped,
+}: {
+  screen: PlanScreen;
+  kind: PlanKind;
+  outcome: ReturnType<typeof planOutcome>;
+  onOpenSkipped?: () => void;
+}) {
   const setExcluded = useFlow((s) => s.setExcluded);
   const catalog = useFlow((s) => s.catalog);
   const [open, setOpen] = useState<string | null>(null);
@@ -137,7 +172,17 @@ function Changes({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
           </button>
         </p>
       )}
-      {plan.items.length === 0 && <p className="note">{en.inspect.nothing}</p>}
+      {plan.items.length === 0 && (
+        <div className="note num">
+          <span>{outcome.breakdown.length > 0 ? outcome.breakdown.join(" · ") : outcome.summaryLine}</span>
+          {outcome.counts.manualChecks > 0 && <span> · {en.plans.manualChecksCount(outcome.counts.manualChecks)}</span>}
+          {onOpenSkipped && (
+            <button className="link" onClick={onOpenSkipped}>
+              {en.inspect.notIncluded}
+            </button>
+          )}
+        </div>
+      )}
       {performance.length > 0 && <Group title={en.plans.performance} note={changeCount(performance)} />}
       {performance.map(row)}
       {comfort.length > 0 && <Group title={en.plans.comfort} note={`${changeCount(comfort)} · ${en.inspect.comfortNote.toLowerCase()}`} />}

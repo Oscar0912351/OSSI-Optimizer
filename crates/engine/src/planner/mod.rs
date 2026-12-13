@@ -3,6 +3,7 @@
 //! same input gives the same plans byte for byte.
 
 mod checklist;
+mod revision;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +45,9 @@ pub struct Plans {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Plan {
     pub kind: PlanKind,
+    /// Deterministic digest of the scan, catalogue, kind and selected changes.
+    #[serde(default)]
+    pub revision: String,
     pub items: Vec<PlanItem>,
     pub skipped: Vec<Skipped>,
     pub summary: PlanSummary,
@@ -126,6 +130,51 @@ pub enum PlanError {
     /// The UI can only deselect what is in the plan (04 §7).
     #[error("`{id}` is not in the plan")]
     NotInPlan { id: String },
+    /// A deselection id is empty, malformed or unknown to the catalogue.
+    #[error("`{id}` is not a valid deselection")]
+    InvalidExclusion { id: String },
+}
+
+/// Validates every id in a batch before mutating `preferences`.
+/// Removing an existing deselection is always allowed, even without a scan or
+/// when a legacy id is no longer in the catalogue.
+pub fn update_excluded(
+    preferences: &mut Preferences,
+    catalog: &Catalog,
+    ids: &[String],
+    excluded: bool,
+) -> Result<(), PlanError> {
+    for id in ids {
+        let (tweak, entry) = match id.split_once('/') {
+            Some((tweak, entry)) => (tweak, Some(entry)),
+            None => (id.as_str(), None),
+        };
+        let malformed = tweak.is_empty()
+            || entry.is_some_and(str::is_empty)
+            || id.chars().any(char::is_control);
+        if malformed {
+            return Err(PlanError::InvalidExclusion { id: id.clone() });
+        }
+        let known = catalog.get(tweak).is_some();
+        let allowed = if excluded {
+            known
+        } else {
+            known || preferences.excluded.contains(id)
+        };
+        if !allowed {
+            return Err(PlanError::InvalidExclusion { id: id.clone() });
+        }
+    }
+    if excluded {
+        for id in ids {
+            preferences.excluded.insert(id.clone());
+        }
+    } else {
+        for id in ids {
+            preferences.excluded.remove(id);
+        }
+    }
+    Ok(())
 }
 
 enum Outcome {
@@ -277,17 +326,24 @@ fn build_plan(
     }
     let mut plan = Plan {
         kind,
+        revision: String::new(),
         items,
         skipped,
         summary: PlanSummary::default(),
     };
-    apply_selection(&mut plan, catalog, excluded);
+    apply_selection(&mut plan, &scan.scan_id, catalog.version, catalog, excluded);
     plan
 }
 
 /// Marks what is deselected, deselects tweaks whose required tweak is
 /// deselected (04 §6), and sums up what stays selected.
-fn apply_selection(plan: &mut Plan, catalog: &Catalog, excluded: &BTreeSet<String>) {
+fn apply_selection(
+    plan: &mut Plan,
+    scan_id: &str,
+    catalog_version: u32,
+    catalog: &Catalog,
+    excluded: &BTreeSet<String>,
+) {
     for item in &mut plan.items {
         item.selected = !excluded.contains(&item.tweak);
         for change in &mut item.changes {
@@ -337,6 +393,7 @@ fn apply_selection(plan: &mut Plan, catalog: &Catalog, excluded: &BTreeSet<Strin
         }
     }
     plan.summary = summary;
+    plan.revision = revision::compute(scan_id, catalog_version, plan);
 }
 
 /// Both plans for a scan (04 §3).
@@ -362,9 +419,9 @@ pub fn build_plans(scan: &ScanResult, catalog: &Catalog, prefs: &Preferences) ->
     }
 }
 
-/// The plan `apply` would run: the chosen plan with exactly the given
-/// deselections, only what stays selected. Rejects ids that are not in the
-/// plan (04 §7).
+/// The plan `apply` would run: the chosen plan with its existing deselections
+/// plus any extra `excluded` ids, retaining only what stays selected. Rejects
+/// extra ids that are not in the plan (04 §7).
 pub fn select(
     plans: &Plans,
     catalog: &Catalog,
@@ -386,7 +443,26 @@ pub fn select(
     if let Some(id) = excluded.iter().find(|id| !known.contains(id.as_str())) {
         return Err(PlanError::NotInPlan { id: id.clone() });
     }
-    apply_selection(&mut plan, catalog, &excluded.iter().cloned().collect());
+    let mut combined: BTreeSet<String> = excluded.iter().cloned().collect();
+    for item in &plan.items {
+        if !item.selected {
+            combined.insert(item.tweak.clone());
+        }
+        for change in &item.changes {
+            if let Some(id) = &change.id {
+                if !change.selected {
+                    combined.insert(id.clone());
+                }
+            }
+        }
+    }
+    apply_selection(
+        &mut plan,
+        &plans.scan_id,
+        plans.catalog_version,
+        catalog,
+        &combined,
+    );
     plan.items.retain(|i| i.selected);
     for item in &mut plan.items {
         item.changes.retain(|c| c.selected);

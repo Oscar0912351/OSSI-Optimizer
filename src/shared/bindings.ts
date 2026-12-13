@@ -41,10 +41,11 @@ export const commands = {
 	/**  Both plans from the latest scan and the saved deselections (04). */
 	buildPlans: (options?: InvokeOptions) => __TAURI_INVOKE<Plans_Serialize>("build_plans", undefined, options),
 	/**
-	 *  Deselects a tweak (or one startup app as `<tweak>/<entry>`) for future
-	 *  plans, or selects it again (B27, B33).
+	 *  Deselects a batch of tweaks (or startup apps as `<tweak>/<entry>`) for
+	 *  future plans, or selects them again (B27, B33). Validated and written once
+	 *  under the store lock; returns the updated sorted deselections.
 	 */
-	setExcluded: (id: string, excluded: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_excluded", { id, excluded }, options),
+	setExcluded: (ids: string[], excluded: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("set_excluded", { ids, excluded }, options),
 	/**
 	 *  What the UI shows about each tweak beside the plan: costs, evidence,
 	 *  restart, what it requires and its sources (07 §5.4).
@@ -57,11 +58,12 @@ export const commands = {
 	planWarnings: (options?: InvokeOptions) => __TAURI_INVOKE<Warning[]>("plan_warnings", undefined, options),
 	/**
 	 *  Applies a plan from the latest scan (05). `excluded` are tweak ids, or
-	 *  `<tweak>/<entry>` for one startup app; the UI never sends an operation.
+	 *  `<tweak>/<entry>` for one startup app; `revision` binds the run to the
+	 *  exact plan the user saw. The UI never sends an operation.
 	 *  Progress goes to `apply://progress`. A run that waits for a restart gets
 	 *  the one-time task (B31); `set_reopen_after_restart` turns it off.
 	 */
-	apply: (kind: PlanKind, excluded: string[], options?: InvokeOptions) => __TAURI_INVOKE<Run_Serialize>("apply", { kind, excluded }, options),
+	apply: (kind: PlanKind, excluded: string[], revision: string, options?: InvokeOptions) => __TAURI_INVOKE<Run_Serialize>("apply", { kind, excluded, revision }, options),
 	/**  Stops after the change that is being written (05 §7.4). */
 	cancelApply: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_apply", undefined, options),
 	/**
@@ -235,7 +237,7 @@ export type AppInfo = {
 	version: string,
 };
 
-export type ApplyError = { error: "not_elevated" } | { error: "store"; store: StoreError } | { error: "stale_scan"; scan: number; catalog: number } | { error: "pending_reboot"; run: string } | { error: "not_in_plan"; id: string } | { error: "unknown_run"; id: string } | { error: "not_in_run"; run: string; id: string } | { error: "force_needs_one_tweak" } | { error: "not_waiting_for_restart"; run: string };
+export type ApplyError = { error: "not_elevated" } | { error: "store"; store: StoreError } | { error: "stale_scan"; scan: number; catalog: number } | { error: "pending_reboot"; run: string } | { error: "not_in_plan"; id: string } | { error: "invalid_exclusion"; id: string } | { error: "plan_changed"; expected: string; actual: string } | { error: "unknown_run"; id: string } | { error: "not_in_run"; run: string; id: string } | { error: "force_needs_one_tweak" } | { error: "not_waiting_for_restart"; run: string };
 
 /**
  *  Sent when a tweak starts (`Writing`) and when it ends (01 §6
@@ -979,6 +981,8 @@ export type PlanSummary = {
 
 export type Plan_Deserialize = {
 	kind: PlanKind,
+	/**  Deterministic digest of the scan, catalogue, kind and selected changes. */
+	revision?: string,
 	items: PlanItem_Deserialize[],
 	skipped: Skipped[],
 	summary: PlanSummary,
@@ -986,6 +990,8 @@ export type Plan_Deserialize = {
 
 export type Plan_Serialize = {
 	kind: PlanKind,
+	/**  Deterministic digest of the scan, catalogue, kind and selected changes. */
+	revision: string,
 	items: PlanItem_Serialize[],
 	skipped: Skipped[],
 	summary: PlanSummary,

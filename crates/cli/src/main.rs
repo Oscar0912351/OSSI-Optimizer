@@ -76,6 +76,9 @@ enum Command {
         /// Confirm the write. Without it only `--dry-run` runs.
         #[arg(long)]
         yes: bool,
+        /// Require the rebuilt plan to match this revision before writing.
+        #[arg(long, conflicts_with = "dry_run")]
+        revision: Option<String>,
         /// Measure for 30 seconds before applying and again 10 seconds
         /// after (06 §4.1, §4.2). After a restart, `resume` measures.
         #[arg(long, conflicts_with = "dry_run")]
@@ -360,6 +363,7 @@ fn run_apply(
     dry_run: bool,
     scan_file: Option<&Path>,
     yes: bool,
+    revision: Option<&str>,
     measure: bool,
     no_reopen: bool,
     compact: bool,
@@ -432,6 +436,7 @@ fn run_apply(
         &result,
         kind,
         &exclude,
+        revision,
         &Cancel::new(),
         |update| {
             if let apply::ApplyUpdate::Progress(progress) = update {
@@ -801,6 +806,7 @@ fn main() -> ExitCode {
             dry_run,
             scan,
             yes,
+            revision,
             measure,
             no_reopen,
             compact,
@@ -810,6 +816,7 @@ fn main() -> ExitCode {
             dry_run,
             scan.as_deref(),
             yes,
+            revision.as_deref(),
             measure,
             no_reopen,
             compact,

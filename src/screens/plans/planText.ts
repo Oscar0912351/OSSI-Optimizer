@@ -1,7 +1,170 @@
-import type { Cost, Finding_Serialize, PlanItem_Serialize, Plan_Serialize, Reboot, ScanResult_Serialize, SkipReason } from "../../shared/bindings";
+import type { Cost, Finding_Serialize, PlanItem_Serialize, PlanKind, Plan_Serialize, Reboot, ScanResult_Serialize, SkipReason } from "../../shared/bindings";
 import { known } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
 import type { Fact } from "../../shared/ui/parts";
+
+export type PlanOutcomeKind =
+  | "ready"
+  | "none_selected"
+  | "unknown"
+  | "not_applicable"
+  | "already_set"
+  | "all_in_adds_nothing";
+
+export interface PlanSkipCounts {
+  alreadySet: number;
+  notApplicable: number;
+  unknown: number;
+  blocked: number;
+  requiresMissing: number;
+  replaced: number;
+  offered: number;
+  selectedChanges: number;
+  manualChecks: number;
+}
+
+export interface PlanOutcome {
+  kind: PlanOutcomeKind;
+  empty: boolean;
+  ctaLabel: string;
+  summaryLine: string;
+  counts: PlanSkipCounts;
+  facts: Fact[];
+  breakdown: string[];
+}
+
+export function skipCounts(plan: Plan_Serialize, manualChecks: number): PlanSkipCounts {
+  let alreadySet = 0;
+  let notApplicable = 0;
+  let unknown = 0;
+  let blocked = 0;
+  let requiresMissing = 0;
+  let replaced = 0;
+  for (const s of plan.skipped) {
+    if (s.reason === "already_set") alreadySet += 1;
+    else if (s.reason === "not_applicable") notApplicable += 1;
+    else if ("unknown" in s.reason) unknown += 1;
+    else if ("blocked" in s.reason) blocked += 1;
+    else if ("requires_missing" in s.reason) requiresMissing += 1;
+    else if ("replaced" in s.reason) replaced += 1;
+  }
+  return {
+    alreadySet,
+    notApplicable,
+    unknown,
+    blocked,
+    requiresMissing,
+    replaced,
+    offered: plan.items.length,
+    selectedChanges: plan.summary.changes,
+    manualChecks,
+  };
+}
+
+/**
+ * Derives the exact user-facing plan state from the engine's plan and skipped
+ * reasons. Priority for zero changes:
+ * 1. Offered changes exist, all unchecked -> "No changes selected" (unknown still reported)
+ * 2. Any setting could not be read -> "Some settings couldn't be checked" (never green)
+ * 3. Only non-applicable / blocked / replaced -> "No applicable changes"
+ * 4. All applicable settings already match -> "No recommended changes"
+ */
+export function planOutcome(
+  plan: Plan_Serialize,
+  planKind: PlanKind,
+  allInAddsNothing: boolean,
+  manualChecks: number,
+): PlanOutcome {
+  const counts = skipCounts(plan, manualChecks);
+  const breakdown: string[] = [];
+  if (counts.alreadySet > 0) breakdown.push(en.plans.alreadyRightCount(counts.alreadySet));
+  if (counts.notApplicable > 0) breakdown.push(en.plans.notOnPcCount(counts.notApplicable));
+  if (counts.unknown > 0) breakdown.push(en.plans.couldNotReadCount(counts.unknown));
+  if (counts.blocked > 0) breakdown.push(en.plans.blockedCount(counts.blocked));
+  if (counts.requiresMissing > 0) breakdown.push(en.plans.requiresMissingCount(counts.requiresMissing));
+  if (counts.replaced > 0) breakdown.push(en.plans.replacedCount(counts.replaced));
+
+  const zeroFacts = (): Fact[] => {
+    const out: Fact[] = [];
+    if (counts.unknown > 0) out.push({ text: en.plans.couldNotReadCount(counts.unknown), color: "ember" });
+    if (counts.alreadySet > 0) out.push({ text: en.plans.alreadyRightCount(counts.alreadySet) });
+    if (counts.notApplicable > 0) out.push({ text: en.plans.notOnPcCount(counts.notApplicable) });
+    if (counts.blocked > 0) out.push({ text: en.plans.blockedCount(counts.blocked) });
+    if (counts.manualChecks > 0) out.push({ text: en.plans.manualChecksCount(counts.manualChecks) });
+    return out;
+  };
+
+  if (counts.selectedChanges === 0) {
+    if (counts.offered > 0) {
+      return {
+        kind: "none_selected",
+        empty: true,
+        ctaLabel: en.plans.noChangesSelected,
+        summaryLine: en.plans.noChangesSelectedBody,
+        counts,
+        facts: zeroFacts(),
+        breakdown,
+      };
+    }
+    if (counts.unknown > 0) {
+      return {
+        kind: "unknown",
+        empty: true,
+        ctaLabel: en.plans.someCouldNotBeChecked,
+        summaryLine: en.plans.someCouldNotBeCheckedBody,
+        counts,
+        facts: zeroFacts(),
+        breakdown,
+      };
+    }
+    if (counts.alreadySet === 0) {
+      return {
+        kind: "not_applicable",
+        empty: true,
+        ctaLabel: en.plans.noApplicableChanges,
+        summaryLine: en.plans.noApplicableChangesBody,
+        counts,
+        facts: zeroFacts(),
+        breakdown,
+      };
+    }
+    return {
+      kind: "already_set",
+      empty: true,
+      ctaLabel: en.plans.noRecommendedChanges,
+      summaryLine: en.plans.noRecommendedChangesBody,
+      counts,
+      facts: zeroFacts(),
+      breakdown,
+    };
+  }
+
+  if (planKind === "all_in" && allInAddsNothing) {
+    return {
+      kind: "all_in_adds_nothing",
+      empty: true,
+      ctaLabel: en.plans.allInAddsNothingShort,
+      summaryLine: en.plans.allInAddsNothing,
+      counts,
+      facts: planFacts(plan),
+      breakdown,
+    };
+  }
+
+  const readyFacts = planFacts(plan);
+  if (counts.unknown > 0) {
+    readyFacts.push({ text: en.plans.couldNotReadCount(counts.unknown), color: "ember" });
+  }
+  return {
+    kind: "ready",
+    empty: false,
+    ctaLabel: planKind === "optimized" ? en.plans.applyOptimized : en.plans.reviewAllIn,
+    summaryLine: planKind === "optimized" ? en.plans.optimizedSay : en.plans.allInSay,
+    counts,
+    facts: readyFacts,
+    breakdown,
+  };
+}
 
 /** Selected changes, startup apps counted one by one (04 §9). */
 export function changeCount(items: PlanItem_Serialize[]): number {

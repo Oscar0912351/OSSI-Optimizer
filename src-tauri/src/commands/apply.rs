@@ -16,7 +16,8 @@ use crate::events::{ApplyProgressEvent, ApplyStartedEvent, MeasureProgressEvent}
 use crate::state::AppState;
 
 /// Applies a plan from the latest scan (05). `excluded` are tweak ids, or
-/// `<tweak>/<entry>` for one startup app; the UI never sends an operation.
+/// `<tweak>/<entry>` for one startup app; `revision` binds the run to the
+/// exact plan the user saw. The UI never sends an operation.
 /// Progress goes to `apply://progress`. A run that waits for a restart gets
 /// the one-time task (B31); `set_reopen_after_restart` turns it off.
 #[tauri::command]
@@ -25,6 +26,7 @@ pub async fn apply(
     app: AppHandle,
     kind: PlanKind,
     excluded: Vec<String>,
+    revision: String,
 ) -> Result<Run, CommandError> {
     let result = blocking(app, move |app, state| {
         let _task = state.begin_apply()?;
@@ -41,6 +43,7 @@ pub async fn apply(
             &scan,
             kind,
             &excluded,
+            Some(revision.as_str()),
             &cancel,
             |update| {
                 let sent = match update {

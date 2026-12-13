@@ -58,6 +58,8 @@ export type Screen =
       /** The plan the dial and the sheet show (07b §10). */
       view: PlanKind;
       saving: boolean;
+      /** True while a deselection write or plan refresh has not yet confirmed the displayed plan. */
+      stale: boolean;
       error: CommandError | null;
     }
   | { name: "applying"; os: OsInfo; kind: PlanKind; run: Run_Serialize | null; statuses: Record<string, ItemStatus>; stopping: boolean }
@@ -165,7 +167,8 @@ interface Flow {
   skipMeasurement: () => Promise<void>;
   setPlansView: (view: PlanKind) => void;
   setExcluded: (ids: string[], excluded: boolean) => Promise<void>;
-  applyPlan: (kind: PlanKind) => Promise<void>;
+  refreshPlan: () => Promise<void>;
+  applyPlan: (kind: PlanKind, expectedRevision?: string) => Promise<void>;
   stopApply: () => Promise<void>;
   onApplyStarted: (run: Run_Serialize) => void;
   onApplyProgress: (progress: ApplyProgress) => void;
@@ -256,12 +259,17 @@ export const useFlow = create<Flow>((set, get) => {
     }
   };
 
-  const rebuildPlans = async () => {
+  const rebuildPlans = async (keepError: CommandError | null = null) => {
     const screen = get().screen;
     if (screen.name !== "plan_ready") return;
     const [plans, warnings] = await Promise.all([commands.buildPlans(), commands.planWarnings()]);
     const now = get().screen;
-    if (now.name === "plan_ready") set({ screen: { ...now, plans, warnings, saving: false, error: null } });
+    if (now.name === "plan_ready") set({ screen: { ...now, plans, warnings, saving: false, stale: false, error: keepError } });
+  };
+
+  const markPlanStale = (error: CommandError | null = null) => {
+    const now = get().screen;
+    if (now.name === "plan_ready") set({ screen: { ...now, stale: true, saving: false, ...(error ? { error } : {}) } });
   };
 
   /** After apply or confirmation: wait for a restart, measure, or report (07 §5.5–§5.7). */
@@ -433,14 +441,17 @@ export const useFlow = create<Flow>((set, get) => {
     },
 
     includeAgain: async (ids) => {
-      if (get().excluded.saving) return;
+      if (get().excluded.saving || ids.length === 0) return;
       set({ excluded: { ...get().excluded, saving: true, error: null } });
+      markPlanStale();
       try {
-        for (const id of ids) await commands.setExcluded(id, false);
-        await get().loadExcluded();
+        const updated = await commands.setExcluded(ids, false);
+        set({ excluded: { ids: updated, error: null, saving: false } });
         await rebuildPlans();
       } catch (error) {
-        set({ excluded: { ...get().excluded, error: asCommandError(error), saving: false } });
+        const commandError = asCommandError(error);
+        set({ excluded: { ...get().excluded, error: commandError, saving: false } });
+        markPlanStale(commandError);
       }
     },
 
@@ -548,7 +559,7 @@ export const useFlow = create<Flow>((set, get) => {
           }
         }
         const [plans, warnings] = await Promise.all([commands.buildPlans(), commands.planWarnings()]);
-        set({ screen: { name: "plan_ready", os, scan, before, plans, warnings, view: get().prefs.first_plan, saving: false, error: null } });
+        set({ screen: { name: "plan_ready", os, scan, before, plans, warnings, view: get().prefs.first_plan, saving: false, stale: false, error: null } });
       } catch (error) {
         fail(error);
       }
@@ -569,27 +580,53 @@ export const useFlow = create<Flow>((set, get) => {
 
     setExcluded: async (ids, excluded) => {
       const screen = get().screen;
-      if (screen.name !== "plan_ready" || screen.saving) return;
-      set({ screen: { ...screen, saving: true, error: null } });
+      if (screen.name !== "plan_ready" || screen.saving || ids.length === 0) return;
+      set({ screen: { ...screen, saving: true, stale: true, error: null } });
       try {
-        for (const id of ids) await commands.setExcluded(id, excluded);
+        const updated = await commands.setExcluded(ids, excluded);
+        if (get().excluded.ids !== null) set({ excluded: { ...get().excluded, ids: updated, error: null } });
         await rebuildPlans();
       } catch (error) {
-        const now = get().screen;
-        if (now.name === "plan_ready") set({ screen: { ...now, saving: false, error: asCommandError(error) } });
+        markPlanStale(asCommandError(error));
       }
     },
 
-    applyPlan: async (kind) => {
+    refreshPlan: async () => {
       const screen = get().screen;
-      if (screen.name !== "plan_ready") return;
+      if (screen.name !== "plan_ready" || screen.saving) return;
+      set({ screen: { ...screen, saving: true, error: null } });
+      try {
+        await rebuildPlans();
+      } catch (error) {
+        markPlanStale(asCommandError(error));
+      }
+    },
+
+    applyPlan: async (kind, expectedRevision) => {
+      const screen = get().screen;
+      if (screen.name !== "plan_ready" || screen.saving || screen.stale || get().excluded.saving) return;
+      const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
+      if (plan.summary.changes === 0) return;
+      if (kind === "all_in" && screen.plans.all_in_adds_nothing) return;
+      if (expectedRevision !== undefined && plan.revision !== expectedRevision) return;
       const os = screen.os;
+      const snapshot = screen;
       set({ screen: { name: "applying", os, kind, run: null, statuses: {}, stopping: false }, overlay: null, toasts: [] });
       try {
-        const run = await commands.apply(kind, []);
+        const run = await commands.apply(kind, [], plan.revision);
         await finishRun(os, run);
       } catch (error) {
-        fail(error);
+        const commandError = asCommandError(error);
+        if (commandError.kind === "apply" && commandError.error.error === "plan_changed") {
+          set({ screen: { ...snapshot, saving: true, stale: true, error: commandError }, overlay: null });
+          try {
+            await rebuildPlans(commandError);
+          } catch (refreshError) {
+            markPlanStale(asCommandError(refreshError));
+          }
+          return;
+        }
+        fail(commandError);
       }
     },
 
@@ -779,12 +816,16 @@ export const useFlow = create<Flow>((set, get) => {
     },
 
     keepInPlans: async (tweak) => {
+      markPlanStale();
       try {
-        await commands.setExcluded(tweak, false);
+        const updated = await commands.setExcluded([tweak], false);
+        if (get().excluded.ids !== null) set({ excluded: { ...get().excluded, ids: updated, error: null } });
         get().pushToast(en.toast.kept(tweakTitle(tweak)));
         await rebuildPlans();
       } catch (error) {
-        set({ overlay: { name: "undo_failed", error: asCommandError(error) } });
+        const commandError = asCommandError(error);
+        markPlanStale(commandError);
+        set({ overlay: { name: "undo_failed", error: commandError } });
       }
     },
 

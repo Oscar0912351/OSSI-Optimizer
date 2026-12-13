@@ -5,9 +5,9 @@ A one-click optimizer for Windows 11. It scans the PC, builds two plans and appl
 - **Optimized:** changes with no cost to security, features or stability.
 - **All in:** every applicable change, including ones that cost security, features, power or heat, with the price shown before you confirm. Windows Update is never blocked.
 
-Every change is recorded before it is made, read back after it is made, and can be undone. Changes that cannot be undone are marked before you confirm.
+Scanning is read-only. When you choose Apply, every change is recorded before it is written and read back to verify it. Reversible changes can be undone from History; irreversible changes (such as removing apps) are marked before you confirm.
 
-> **Status:** early development. There is no release yet, and the app does not change anything on your PC yet.
+> **Status:** internal alpha. Apply writes to Windows (requires administrator rights). A local NSIS installer can be built, but builds are not Authenticode-signed yet and are not ready for broad public distribution.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Every change is recorded before it is made, read back after it is made, and can 
 
 ## Network
 
-The app only calls the network from its Rust core, never from the UI. A guest only checks for updates. The full list, once implemented:
+The app only calls the network from its Rust core, never from the UI. A guest only checks for updates. The full list:
 
 | Where | When |
 |---|---|

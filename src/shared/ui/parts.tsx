@@ -139,9 +139,13 @@ export function errorText(error: CommandError): string {
       return en.scan.failedTitle;
     case "update":
       return "message" in error.error && error.error.message ? error.error.message : error.error.reason;
+    case "apply":
+      if (error.error.error === "plan_changed") return en.plans.planChanged;
+      if (error.error.error === "invalid_exclusion") return en.plans.invalidExclusion(error.error.id);
+      if (error.error.error === "store" && error.error.store.error === "busy") return en.blocked.busy;
+      return JSON.stringify(error.error);
     case "scan":
     case "measure":
-    case "apply":
     case "restart":
       return JSON.stringify(error.error);
   }

@@ -21,23 +21,20 @@ pub async fn build_plans(app: AppHandle) -> Result<Plans, CommandError> {
     logged("build_plans", result)
 }
 
-/// Deselects a tweak (or one startup app as `<tweak>/<entry>`) for future
-/// plans, or selects it again (B27, B33).
+/// Deselects a batch of tweaks (or startup apps as `<tweak>/<entry>`) for
+/// future plans, or selects them again (B27, B33). Validated and written once
+/// under the store lock; returns the updated sorted deselections.
 #[tauri::command]
 #[specta::specta]
-pub async fn set_excluded(app: AppHandle, id: String, excluded: bool) -> Result<(), CommandError> {
-    let result = blocking(app, move |_, _| {
+pub async fn set_excluded(
+    app: AppHandle,
+    ids: Vec<String>,
+    excluded: bool,
+) -> Result<Vec<String>, CommandError> {
+    let result = blocking(app, move |_, state| {
         let store = Store::system()?;
-        let mut preferences = store.preferences()?;
-        let changed = if excluded {
-            preferences.excluded.insert(id)
-        } else {
-            preferences.excluded.remove(&id)
-        };
-        if changed {
-            store.save_preferences(&preferences)?;
-        }
-        Ok(())
+        let preferences = apply::set_excluded(&store, &state.catalog, &ids, excluded)?;
+        Ok(preferences.excluded.into_iter().collect())
     })
     .await;
     logged("set_excluded", result)
