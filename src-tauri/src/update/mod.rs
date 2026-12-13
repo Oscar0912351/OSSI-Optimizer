@@ -17,7 +17,7 @@ pub use notes::{ReleaseEntry, WhatsNew};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ossi_engine::store::Store;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,12 @@ const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(15);
 const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// While the engine works (a scan, a measurement, an apply), the check waits.
 const DEFERRED_CHECK_RETRY: Duration = Duration::from_secs(10 * 60);
+/// The thread wakes at least this often and measures the hour on the wall
+/// clock, so a PC that slept past it checks soon after it wakes.
+const BACKGROUND_TICK: Duration = Duration::from_secs(5 * 60);
+/// When the window comes to the front and the last attempt is older than
+/// this, the app checks at once, like Open Dock's control center.
+const FOCUS_CHECK_MIN_AGE: Duration = Duration::from_secs(10 * 60);
 const MANIFEST_LIMIT: usize = 1 << 20;
 const MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
 /// Progress events at most this often, in bytes.
@@ -148,8 +154,9 @@ struct Inner {
     status: Option<UpdateStatus>,
     /// Never replace the manifest independently of its verified installer.
     staged: Option<(ReleaseManifest, PathBuf)>,
-    /// The last attempt, also a failed one, so checks do not pile up.
-    last_attempt: Option<Instant>,
+    /// The last attempt, also a failed one, so checks do not pile up. Wall
+    /// clock, because time asleep must count towards the next check.
+    last_attempt: Option<SystemTime>,
 }
 
 /// Managed as Tauri state.
@@ -260,7 +267,7 @@ pub fn check_and_stage(app: &AppHandle) -> Result<UpdateStatus, UpdateError> {
     let Some(_working) = updates.work() else {
         return Ok(status(app));
     };
-    updates.lock().last_attempt = Some(Instant::now());
+    updates.lock().last_attempt = Some(SystemTime::now());
     let previous = status(app);
     if previous.state != UpdateState::Ready {
         set_status(
@@ -524,24 +531,59 @@ fn auto_check_enabled() -> bool {
     local_build_id().is_some() && !cfg!(debug_assertions)
 }
 
-/// How long the thread sleeps before the next round. The answer is the
-/// whole interval exactly when it should check now; otherwise it waits
-/// shorter and asks again. While the engine works, the check waits, and a
-/// recent attempt (a manual check) counts as this round's.
-fn next_wait(busy: bool, last_attempt_age: Option<Duration>) -> Duration {
+/// How long ago the last attempt began. A clock set backwards counts as long
+/// ago, so the next round checks instead of waiting for the clock to catch up.
+fn last_attempt_age(app: &AppHandle) -> Option<Duration> {
+    app.state::<Updates>()
+        .lock()
+        .last_attempt
+        .map(|at| at.elapsed().unwrap_or(Duration::MAX))
+}
+
+/// `None` when the background thread should check now; otherwise how long it
+/// sleeps before it asks again. While the engine works, the check waits, and
+/// a recent attempt (a manual or focus check) counts as this round's.
+fn next_wait(busy: bool, last_attempt_age: Option<Duration>) -> Option<Duration> {
     if busy {
-        return DEFERRED_CHECK_RETRY;
+        return Some(DEFERRED_CHECK_RETRY);
     }
     match last_attempt_age {
         Some(age) if age < PERIODIC_CHECK_INTERVAL => {
-            (PERIODIC_CHECK_INTERVAL - age).max(Duration::from_secs(1))
+            Some((PERIODIC_CHECK_INTERVAL - age).clamp(Duration::from_secs(1), BACKGROUND_TICK))
         }
-        _ => PERIODIC_CHECK_INTERVAL,
+        _ => None,
     }
 }
 
-/// Checks 15 seconds after start, then once an hour, only in release builds
-/// with a build id. A failed check (offline) is tried again next round.
+/// Before the first attempt the startup check is already on its way.
+fn focus_should_check(busy: bool, last_attempt_age: Option<Duration>) -> bool {
+    !busy && last_attempt_age.is_some_and(|age| age >= FOCUS_CHECK_MIN_AGE)
+}
+
+/// Called when the window comes to the front: a stale status is refreshed
+/// where the user looks, so a build published meanwhile shows up.
+pub fn check_when_focused(app: &AppHandle) {
+    if !auto_check_enabled()
+        || !focus_should_check(app.state::<AppState>().is_busy(), last_attempt_age(app))
+    {
+        return;
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("update-focus".into())
+        .spawn(move || {
+            if let Err(error) = check_and_stage(&app) {
+                log::info!("update: the check on focus failed: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("update: the check on focus could not start: {error}");
+    }
+}
+
+/// Checks 15 seconds after start, then once an hour and when the window
+/// comes to the front after 10 minutes, only in release builds with a build
+/// id. A failed check (offline) is tried again next round.
 pub fn start(app: &AppHandle) {
     if !auto_check_enabled() {
         return;
@@ -557,18 +599,14 @@ pub fn start(app: &AppHandle) {
             loop {
                 std::thread::sleep(wait);
                 let busy = app.state::<AppState>().is_busy();
-                let age = app
-                    .state::<Updates>()
-                    .lock()
-                    .last_attempt
-                    .map(|at| at.elapsed());
-                wait = next_wait(busy, age);
-                if wait != PERIODIC_CHECK_INTERVAL {
+                if let Some(next) = next_wait(busy, last_attempt_age(&app)) {
+                    wait = next;
                     continue;
                 }
                 if let Err(error) = check_and_stage(&app) {
                     log::info!("update: the background check failed: {error}");
                 }
+                wait = BACKGROUND_TICK;
             }
         });
     if let Err(error) = spawned {
@@ -609,12 +647,28 @@ mod tests {
     #[test]
     fn the_background_check_waits_and_skips_recent_attempts() {
         let minutes = |m: u64| Duration::from_secs(m * 60);
-        assert_eq!(next_wait(false, None), PERIODIC_CHECK_INTERVAL);
-        assert_eq!(next_wait(false, Some(minutes(61))), PERIODIC_CHECK_INTERVAL);
-        assert_eq!(next_wait(true, None), DEFERRED_CHECK_RETRY);
-        assert_eq!(next_wait(false, Some(minutes(45))), minutes(15));
+        assert_eq!(next_wait(false, None), None);
+        assert_eq!(next_wait(false, Some(minutes(61))), None);
+        assert_eq!(next_wait(false, Some(Duration::MAX)), None);
+        assert_eq!(next_wait(true, None), Some(DEFERRED_CHECK_RETRY));
+        assert_eq!(next_wait(false, Some(minutes(57))), Some(minutes(3)));
+        // Never sleeps past a tick, so waking from sleep is noticed soon.
+        assert_eq!(next_wait(false, Some(minutes(1))), Some(BACKGROUND_TICK));
         let just_before = PERIODIC_CHECK_INTERVAL - Duration::from_millis(1);
-        assert_ne!(next_wait(false, Some(just_before)), PERIODIC_CHECK_INTERVAL);
+        assert_eq!(
+            next_wait(false, Some(just_before)),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn focus_checks_only_a_stale_status_while_idle() {
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        assert!(!focus_should_check(false, None));
+        assert!(!focus_should_check(false, Some(minutes(9))));
+        assert!(focus_should_check(false, Some(minutes(10))));
+        assert!(focus_should_check(false, Some(Duration::MAX)));
+        assert!(!focus_should_check(true, Some(minutes(30))));
     }
 
     #[test]

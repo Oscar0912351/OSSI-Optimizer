@@ -51,6 +51,9 @@ pub fn run() -> Result<(), AppError> {
         .manage(update::Updates::default())
         .invoke_handler(ipc.invoke_handler())
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                update::check_when_focused(window.app_handle());
+            }
             // 05 §7.4: closing during an apply asks first.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<AppState>().is_applying() {
