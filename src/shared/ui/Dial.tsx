@@ -23,6 +23,8 @@ export interface DialModel {
   center: DialCenter;
   /** Read by screen readers in place of the ring. */
   label: string;
+  /** Present during live progress (scanning, measuring, applying) for progressbar semantics. */
+  progress?: { now: number; max: number; text?: string };
 }
 
 const R = 176;
@@ -117,8 +119,19 @@ function Center({ center }: { center: DialCenter }) {
  */
 export function Dial({ model }: { model: DialModel }) {
   const off = model.layout === "off";
+  const prog = !off ? model.progress : undefined;
   return (
-    <div className="dial" role={off ? undefined : "group"} aria-label={off ? undefined : model.label} aria-hidden={off || undefined} inert={off}>
+    <div
+      className="dial"
+      role={off ? undefined : prog ? "progressbar" : "group"}
+      aria-label={off ? undefined : model.label}
+      aria-valuemin={prog ? 0 : undefined}
+      aria-valuemax={prog ? prog.max : undefined}
+      aria-valuenow={prog ? prog.now : undefined}
+      aria-valuetext={prog?.text}
+      aria-hidden={off || undefined}
+      inert={off}
+    >
       <Ring model={model} />
       <div className="disc" />
       <Center center={model.center} />

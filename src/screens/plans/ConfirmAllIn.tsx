@@ -2,6 +2,7 @@ import type { Cost, PlanItem_Serialize, Plans_Serialize } from "../../shared/bin
 import { en, tweakTitle } from "../../shared/i18n/en";
 import { Arrow } from "../../shared/ui/icons";
 import { Modal } from "../../shared/ui/Overlay";
+import { Switch } from "../../shared/ui/parts";
 import { useFlow } from "../../app/store";
 import { finishNote } from "./planText";
 
@@ -28,6 +29,8 @@ function Named({ items }: { items: PlanItem_Serialize[] }) {
 /** 04 §8: one confirmation for All in, never one per tweak. What cannot be undone is always shown. */
 export function ConfirmAllIn({ plans, onClose }: { plans: Plans_Serialize; onClose: () => void }) {
   const applyPlan = useFlow((s) => s.applyPlan);
+  const measure = useFlow((s) => s.prefs.measure);
+  const setPrefs = useFlow((s) => s.setPrefs);
   const busy = useFlow((s) => s.excluded.saving || (s.screen.name === "plan_ready" && (s.screen.saving || s.screen.stale)));
   const plan = plans.all_in;
   const selected = plan.items.filter((i) => i.selected);
@@ -37,7 +40,7 @@ export function ConfirmAllIn({ plans, onClose }: { plans: Plans_Serialize; onClo
   const ids = new Set(selected.map((i) => i.tweak));
   return (
     <Modal title={en.confirm.title} wide alert onClose={onClose}>
-      <p className="num">{en.confirm.lede(plan.summary.changes, finish ?? finishNote(plan))}</p>
+      <p className="num">{en.confirm.lede(plan.summary.count, plan.summary.changes, finish ?? finishNote(plan))}</p>
       <div className="scroll">
         <dl className="costs">
           {ROWS.map(({ cost, label }) => {
@@ -66,11 +69,15 @@ export function ConfirmAllIn({ plans, onClose }: { plans: Plans_Serialize; onClo
         {ids.has("security.defender-realtime.off") && <p>{en.confirm.defenderNote}</p>}
         {ids.has("security.bitlocker.off") && <p>{en.confirm.bitlockerNote}</p>}
       </div>
+      <div className="measure-opt in-modal">
+        <span id="confirm-measure">{en.plans.measureBeforeApply}</span>
+        <Switch on={measure} labelledBy="confirm-measure" disabled={busy} onChange={(on) => void setPrefs({ measure: on })} />
+      </div>
       <div className="acts">
         <button className="btn glass md" autoFocus onClick={onClose}>
           {en.confirm.cancel}
         </button>
-        <button className="cta sm" disabled={busy || plan.summary.changes === 0} onClick={() => void applyPlan("all_in", plan.revision)}>
+        <button className="cta sm" disabled={busy || plan.summary.count === 0} onClick={() => void applyPlan("all_in", plan.revision)}>
           {en.confirm.apply} <Arrow />
         </button>
       </div>

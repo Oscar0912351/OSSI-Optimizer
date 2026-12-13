@@ -7,6 +7,10 @@ import { Dot, ErrorFlag, Facts, Loading, Sheet, Under, type Fact } from "../../s
 import { useFlow } from "../../app/store";
 import { Report } from "../report/Report";
 
+function needsAttention(run: RunSummary_Serialize): boolean {
+  return run.state === "interrupted" || run.state === "pending_reboot" || run.failed > 0 || run.reverted > 0;
+}
+
 function stateText(run: RunSummary_Serialize, history: History_Serialize): string {
   const owned = history.owned[run.id];
   if (run.undone > 0 && !owned) return en.history.states.undone;
@@ -15,7 +19,7 @@ function stateText(run: RunSummary_Serialize, history: History_Serialize): strin
 
 function stateColor(run: RunSummary_Serialize, history: History_Serialize): Seg {
   if (run.undone > 0 && !history.owned[run.id]) return "dim";
-  if (run.state === "interrupted") return "red";
+  if (run.state === "interrupted" || run.failed > 0 || run.reverted > 0) return "red";
   return run.state === "completed" ? "ok" : "wait";
 }
 
@@ -86,6 +90,7 @@ export function History() {
   const owned = Object.values(data.owned).filter((o) => o !== undefined);
   const undoable = owned.reduce((n, o) => n + o.undoable.length, 0);
   const irreversible = owned.reduce((n, o) => n + o.irreversible.length, 0);
+  const attentionRuns = data.runs.filter(needsAttention);
   const facts: Fact[] = [
     { text: en.history.runs(data.runs.length) },
     ...(undoable + irreversible > 0 ? [{ text: en.history.inPlace(undoable + irreversible), color: "ok" as const }] : []),
@@ -102,21 +107,31 @@ export function History() {
         </div>
       </Under>
       <Sheet title={en.history.title} sub={undoable + irreversible > 0 ? en.history.note(undoable, irreversible) : undefined}>
-        <ul className="list">
-          {data.runs.map((run) => (
-            <li className="row" key={run.id}>
-              <Dot color={stateColor(run, data)} />
-              <button className="t" aria-label={en.history.open(planName(run.plan), longDate(run.started_at))} onClick={() => void openHistoryRun(run.id)}>
-                {planName(run.plan)}
+        <div className="list">
+          {attentionRuns.length > 0 && (
+            <div className="flag info">
+              <b>{en.history.attentionBanner(attentionRuns.length)}</b>
+              <button className="link" onClick={() => void openHistoryRun(attentionRuns[0]!.id)}>
+                {en.history.openLatestIssue}
               </button>
-              <span className="tag num">{en.history.applied(run.applied, run.reverted)}</span>
-              <span className="end pass st">
-                {stateText(run, data)} <Chevron />
-              </span>
-              <span className="b num">{longDate(run.started_at)}</span>
-            </li>
-          ))}
-        </ul>
+            </div>
+          )}
+          <ul>
+            {data.runs.map((run) => (
+              <li className="row" key={run.id}>
+                <Dot color={stateColor(run, data)} />
+                <button className="t" aria-label={en.history.open(planName(run.plan), longDate(run.started_at))} onClick={() => void openHistoryRun(run.id)}>
+                  {planName(run.plan)}
+                </button>
+                <span className="tag num">{en.history.applied(run.applied, run.reverted, run.undone, run.pending, run.failed)}</span>
+                <span className="end pass st">
+                  {stateText(run, data)} <Chevron />
+                </span>
+                <span className="b num">{longDate(run.started_at)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
         <div className="sf">{en.history.stored}</div>
       </Sheet>
     </>

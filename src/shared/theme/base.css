@@ -478,7 +478,7 @@ ul {
 .grp span {
   white-space: normal;
   min-width: 0;
-  color: rgba(255, 255, 255, 0.34);
+  color: var(--faint);
 }
 
 .row {
@@ -784,6 +784,20 @@ ul {
 
 .mt .bad {
   color: var(--red-text);
+}
+
+.mt .obs {
+  color: var(--text);
+}
+
+.issues-anchor:focus {
+  outline: none;
+}
+
+.issues-anchor:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.92);
+  outline-offset: 2px;
+  border-radius: var(--r-row);
 }
 
 /* ───────── this pc ───────── */

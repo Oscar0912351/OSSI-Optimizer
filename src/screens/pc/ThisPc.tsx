@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Probe, ScanResult_Serialize } from "../../shared/bindings";
-import { cpuName, gpuName, known, longDate, memorySize, shortDate, storageSize, windowsName } from "../../shared/format";
+import { cpuName, gpuName, known, longDate, memorySize, shortDate, snapshotAge, storageSize, windowsName } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
 import { Arrow } from "../../shared/ui/icons";
 import { Sheet, Under } from "../../shared/ui/parts";
@@ -127,10 +127,61 @@ export function ThisPc({ scan }: { scan: ScanResult_Serialize | null }) {
     ];
   });
 
+  const leftSections: { title: string; rows: Row[] }[] = [
+    {
+      title: p.windows,
+      rows: [
+        [p.edition, windowsName(os)],
+        [p.build, `${os.build}${ubr === undefined ? "" : `.${ubr}`}`],
+        [p.architecture, os.arch],
+      ],
+    },
+    {
+      title: p.cpu,
+      rows: [
+        [p.processor, brand ? cpuName(brand) : dash],
+        [p.coresLabel, p.cores(known(cpu.physical_cores), known(cpu.logical_processors))],
+      ],
+    },
+    {
+      title: p.memory,
+      rows: [
+        [p.installed, total === undefined ? dash : `${memorySize(total)}${kind && kind !== "other" ? ` ${kind.toUpperCase()}${speed ? `-${speed}` : ""}` : ""}`],
+        [p.modulesLabel, first ? p.modules(modules.length, memorySize(first.size_bytes)) : dash],
+      ],
+    },
+    { title: p.storage, rows: storage.length > 0 ? storage : [[p.drive, dash]] },
+  ];
+  const rightSections: { title: string; rows: Row[] }[] = [
+    { title: p.gpuAndDisplays, rows: graphics.length > 0 ? graphics : [[p.gpu, dash]] },
+    { title: p.network, rows: network.length > 0 ? network : [[p.adapter, dash]] },
+    {
+      title: p.power,
+      rows: [
+        [p.source, [source ? p[source] : null, chassis ? p[chassis] : null].filter(Boolean).join(" · ") || dash],
+        [p.planLabel, scheme ? (known(scheme.name) ?? scheme.guid) : dash],
+      ],
+    },
+    {
+      title: p.security,
+      rows: [
+        [p.defender, `${onOff(sec.realtime_protection)} · ${p.tamper} ${onOff(sec.tamper_protection)}`],
+        [p.vbs, `${vbs ? p.vbsState[vbs] : dash} · ${p.memoryIntegrity} ${onOff(sec.memory_integrity_running)}`],
+        [p.uac, onOff(sec.uac.enabled)],
+        [p.bitlocker, encryption ? (encryption.protection === "off" ? p.off : p.on) : dash],
+        [p.secureBoot, secureBoot ? (secureBoot === "unsupported" ? p.unsupported : p[secureBoot]) : dash],
+      ],
+    },
+  ];
+  const unknownCount = [...leftSections, ...rightSections]
+    .flatMap((s) => s.rows)
+    .filter(([, v]) => typeof v === "string" && (v === dash || v.includes(dash))).length;
+
   return (
     <>
       <Under>
-        <p className="hint num">{p.scannedAt(longDate(profile.scanned_at), (scan.duration_ms / 1000).toFixed(1))}</p>
+        <p className="hint num">{p.scannedAt(longDate(profile.scanned_at), snapshotAge(profile.scanned_at), (scan.duration_ms / 1000).toFixed(1))}</p>
+        {unknownCount > 0 && <p className="hint num">{p.unknownFields(unknownCount)}</p>}
         {canScan && (
           <button className="btn glass" onClick={() => void scanThisPc()}>
             {en.report.scanAgain}
@@ -140,50 +191,14 @@ export function ThisPc({ scan }: { scan: ScanResult_Serialize | null }) {
       <Sheet title={p.title} sub={p.sub}>
         <div className="pc num">
           <div>
-            <Section
-              title={p.windows}
-              rows={[
-                [p.edition, windowsName(os)],
-                [p.build, `${os.build}${ubr === undefined ? "" : `.${ubr}`}`],
-                [p.architecture, os.arch],
-              ]}
-            />
-            <Section
-              title={p.cpu}
-              rows={[
-                [p.processor, brand ? cpuName(brand) : dash],
-                [p.coresLabel, p.cores(known(cpu.physical_cores), known(cpu.logical_processors))],
-              ]}
-            />
-            <Section
-              title={p.memory}
-              rows={[
-                [p.installed, total === undefined ? dash : `${memorySize(total)}${kind && kind !== "other" ? ` ${kind.toUpperCase()}${speed ? `-${speed}` : ""}` : ""}`],
-                [p.modulesLabel, first ? p.modules(modules.length, memorySize(first.size_bytes)) : dash],
-              ]}
-            />
-            <Section title={p.storage} rows={storage.length > 0 ? storage : [[p.drive, dash]]} />
+            {leftSections.map((section) => (
+              <Section key={section.title} title={section.title} rows={section.rows} />
+            ))}
           </div>
           <div>
-            <Section title={p.gpuAndDisplays} rows={graphics.length > 0 ? graphics : [[p.gpu, dash]]} />
-            <Section title={p.network} rows={network.length > 0 ? network : [[p.adapter, dash]]} />
-            <Section
-              title={p.power}
-              rows={[
-                [p.source, [source ? p[source] : null, chassis ? p[chassis] : null].filter(Boolean).join(" · ") || dash],
-                [p.planLabel, scheme ? (known(scheme.name) ?? scheme.guid) : dash],
-              ]}
-            />
-            <Section
-              title={p.security}
-              rows={[
-                [p.defender, `${onOff(sec.realtime_protection)} · ${p.tamper} ${onOff(sec.tamper_protection)}`],
-                [p.vbs, `${vbs ? p.vbsState[vbs] : dash} · ${p.memoryIntegrity} ${onOff(sec.memory_integrity_running)}`],
-                [p.uac, onOff(sec.uac.enabled)],
-                [p.bitlocker, encryption ? (encryption.protection === "off" ? p.off : p.on) : dash],
-                [p.secureBoot, secureBoot ? (secureBoot === "unsupported" ? p.unsupported : p[secureBoot]) : dash],
-              ]}
-            />
+            {rightSections.map((section) => (
+              <Section key={section.title} title={section.title} rows={section.rows} />
+            ))}
           </div>
         </div>
       </Sheet>

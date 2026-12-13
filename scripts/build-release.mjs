@@ -12,11 +12,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspectAuthenticode } from "./authenticode.mjs";
 import { MANIFEST_HISTORY, pendingPath, readFragments, readHistory } from "./changes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8"));
 const noBundle = process.argv.includes("--no-bundle");
+const requireAuthenticode =
+  process.argv.includes("--require-authenticode") || process.env.OSSI_REQUIRE_AUTHENTICODE === "1";
 const ASSET = "OSSI-Optimizer-Setup.exe";
 const REPO = "https://github.com/Oscar0912351/optimizer";
 
@@ -110,16 +113,38 @@ const manifest = {
     ...history.slice(0, MANIFEST_HISTORY),
   ],
 };
+const appExe = join(releaseTarget, "ossi-optimizer.exe");
+const appSig = inspectAuthenticode(appExe);
+const installerSig = inspectAuthenticode(staged);
+const authenticode = { app: appSig, installer: installerSig };
+
+if (requireAuthenticode && (!appSig.valid || !installerSig.valid)) {
+  console.error("Authenticode verification failed (--require-authenticode / OSSI_REQUIRE_AUTHENTICODE=1):");
+  console.error(`  app exe:   ${appSig.status}${appSig.message ? ` (${appSig.message})` : ""}`);
+  console.error(`  installer: ${installerSig.status}${installerSig.message ? ` (${installerSig.message})` : ""}`);
+  process.exit(1);
+}
+
 writeFileSync(join(releaseDir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
 // Which fragments went in — publish deletes exactly those, and only after publishing.
 writeFileSync(
   pendingPath,
-  JSON.stringify({ version, buildId, files: fragments.files, changes: fragments.changes }, null, 2) + "\n",
+  JSON.stringify(
+    { version, buildId, files: fragments.files, changes: fragments.changes, authenticode },
+    null,
+    2,
+  ) + "\n",
 );
 
 console.log(`Release ready in ${releaseDir}`);
 console.log(`  ${ASSET} (${(bytes.length / 1024 / 1024).toFixed(1)} MB)`);
 console.log(`  latest.json  build_id=${buildId}  sha256=${sha256.slice(0, 12)}…`);
 console.log(`  ${fragments.changes.length} release note(s) in "What's new"`);
+if (appSig.valid && installerSig.valid) {
+  console.log(`  Authenticode: Valid (${installerSig.subject ?? "signed"})`);
+} else {
+  console.log(
+    `  Authenticode: app=${appSig.status}, installer=${installerSig.status} — blocked for public release until signed (use --prerelease for test builds).`,
+  );
+}
 console.log(`Run "npm run publish" to publish on GitHub.`);
-console.log("It is not Authenticode-signed yet, so Windows SmartScreen will warn before it installs.");

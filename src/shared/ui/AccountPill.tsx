@@ -12,12 +12,21 @@ export function AccountPill() {
   const copySignInLink = useFlow((s) => s.copySignInLink);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const hasMenu = account.state === "signing_in" || account.state === "signed_in";
 
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !box.current?.contains(event.target as Node)) setOpen(false);
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      } else if (!box.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", close);
@@ -53,7 +62,7 @@ export function AccountPill() {
     case "signing_in":
       return (
         <div className="acct-box" ref={box}>
-          <button className="acct" aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}>
+          <button ref={trigger} className="acct" aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}>
             <i className="spin" aria-hidden="true" />
             <span role="status">{en.account.signingIn}</span>
           </button>
@@ -76,7 +85,7 @@ export function AccountPill() {
     case "signed_in":
       return (
         <div className="acct-box" ref={box}>
-          <button className="acct" aria-haspopup="menu" aria-expanded={shown} aria-label={en.account.menu(account.handle)} onClick={() => setOpen(!open)}>
+          <button ref={trigger} className="acct" aria-haspopup="menu" aria-expanded={shown} aria-label={en.account.menu(account.handle)} onClick={() => setOpen(!open)}>
             <Avatar account={account} size="sm" />
             <span>@{account.handle}</span>
           </button>

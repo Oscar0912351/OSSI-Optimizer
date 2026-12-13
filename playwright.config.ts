@@ -12,7 +12,9 @@ export default defineConfig({
   use: {
     baseURL,
     viewport: { width: 1120, height: 720 },
-    channel: process.env.PLAYWRIGHT_CHANNEL || "msedge",
+    ...(process.env.PLAYWRIGHT_CHANNEL === "bundled"
+      ? {}
+      : { channel: process.env.PLAYWRIGHT_CHANNEL || "msedge" }),
     trace: "retain-on-failure",
   },
   webServer: {

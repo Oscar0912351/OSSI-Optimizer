@@ -11,12 +11,21 @@ use ossi_engine::scan::ScanResult;
 
 use crate::error::CommandError;
 
+/// A before-apply idle baseline bound to the exact scan and plan revision it
+/// was taken for (E3). Never attached to a different scan or plan revision.
+#[derive(Debug, Clone)]
+pub struct BeforeBaseline {
+    pub scan_id: String,
+    pub revision: String,
+    pub measurement: Measurement,
+}
+
 pub struct AppState {
     pub catalog: Catalog,
     /// The scan plans are built from and apply uses (04 §12).
     scan: Mutex<Option<ScanResult>>,
-    /// The before measurement, stored in the run when it is applied.
-    before: Mutex<Option<Measurement>>,
+    /// The before measurement, bound to scan_id + plan revision.
+    before: Mutex<Option<BeforeBaseline>>,
     measure_cancel: Mutex<Option<Cancel>>,
     apply_cancel: Mutex<Option<Cancel>>,
     /// One scan, apply, undo or confirmation at a time.
@@ -110,14 +119,29 @@ impl AppState {
 
     pub fn set_scan(&self, scan: ScanResult) {
         *lock(&self.scan) = Some(scan);
+        *lock(&self.before) = None;
     }
 
-    pub fn set_before(&self, measurement: Option<Measurement>) {
-        *lock(&self.before) = measurement;
+    pub fn set_before(&self, baseline: Option<BeforeBaseline>) {
+        *lock(&self.before) = baseline;
     }
 
-    pub fn take_before(&self) -> Option<Measurement> {
-        lock(&self.before).take()
+    /// Consumes the stored before baseline only when it matches both the
+    /// active scan identity and the approved plan revision.
+    pub fn take_before_for(&self, scan_id: &str, revision: &str) -> Option<Measurement> {
+        let baseline = lock(&self.before).take()?;
+        if baseline.scan_id == scan_id && baseline.revision == revision {
+            Some(baseline.measurement)
+        } else {
+            log::warn!(
+                "apply: discarding before baseline from scan {} / rev {} (expected {} / {})",
+                baseline.scan_id,
+                baseline.revision,
+                scan_id,
+                revision
+            );
+            None
+        }
     }
 
     pub fn measure_cancel(&self) -> Cancel {
@@ -196,5 +220,58 @@ mod tests {
         drop(first);
         assert!(!state.is_applying());
         assert!(state.begin().is_ok());
+    }
+
+    fn sample_before() -> Measurement {
+        let json = r#"{
+            "phase": "before",
+            "started_at": "2026-12-13T10:00:00Z",
+            "conditions": {
+                "power_source": { "known": "ac" },
+                "uptime_s": { "known": 600 },
+                "samples_total": 30,
+                "samples_discarded": 0
+            },
+            "status": "ok",
+            "metrics": [],
+            "boot": { "unknown": "skipped" }
+        }"#;
+        match serde_json::from_str(json) {
+            Ok(m) => m,
+            Err(e) => panic!("sample measurement must parse: {e}"),
+        }
+    }
+
+    #[test]
+    fn before_baseline_matches_scan_and_revision_only() {
+        let Ok(catalog) = Catalog::embedded() else {
+            panic!("the embedded catalogue is valid");
+        };
+        let state = AppState::new(catalog, None);
+
+        state.set_before(Some(BeforeBaseline {
+            scan_id: "scan-1".into(),
+            revision: "rev-a".into(),
+            measurement: sample_before(),
+        }));
+        assert!(state.take_before_for("scan-1", "rev-a").is_some());
+        assert!(state.take_before_for("scan-1", "rev-a").is_none());
+
+        // Mismatched revision is discarded and never reused.
+        state.set_before(Some(BeforeBaseline {
+            scan_id: "scan-1".into(),
+            revision: "rev-a".into(),
+            measurement: sample_before(),
+        }));
+        assert!(state.take_before_for("scan-1", "rev-b").is_none());
+        assert!(state.take_before_for("scan-1", "rev-a").is_none());
+
+        // Mismatched scan_id is discarded and never reused.
+        state.set_before(Some(BeforeBaseline {
+            scan_id: "scan-1".into(),
+            revision: "rev-a".into(),
+            measurement: sample_before(),
+        }));
+        assert!(state.take_before_for("scan-2", "rev-a").is_none());
     }
 }

@@ -181,3 +181,171 @@ test("double-clicking Apply only sends one apply command", async ({ page }) => {
   );
   expect(applyCalls).toHaveLength(1);
 });
+
+test("E3: scan shows plan immediately without calling measure, even when measure is on", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1");
+
+  const measureCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure" || c.cmd === "measure_after"),
+  );
+  expect(measureCalls).toHaveLength(0);
+  await expect(page.getByRole("switch", { name: "Compare idle before & after (30 s)" })).toHaveAttribute("aria-checked", "true");
+});
+
+test("E3: zero selected changes or measure off never calls any sampler", async ({ page }) => {
+  await openAndScan(page, "scenario=mixed-8-plus-1&measure=1");
+  await expect(page.getByRole("switch", { name: "Compare idle before & after (30 s)" })).toHaveCount(0);
+  await expect(page.locator("button.cta")).toBeDisabled();
+  let samplerCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure" || c.cmd === "measure_after"),
+  );
+  expect(samplerCalls).toHaveLength(0);
+
+  await openAndScan(page, "scenario=four-offered&measure=0");
+  await page.locator("button.cta").click();
+  await expect(page.locator("main.sheet")).toContainText("Not measured.");
+
+  samplerCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure" || c.cmd === "measure_after"),
+  );
+  expect(samplerCalls).toHaveLength(0);
+
+  const applyArgs = await page.evaluate(
+    () => (window.__OSSI_TEST__?.calls ?? []).find((c) => c.cmd === "apply")?.args as { withMeasurement: boolean } | undefined,
+  );
+  expect(applyArgs?.withMeasurement).toBe(false);
+});
+
+test("E3: applying with measure enabled binds before and after to the same revision and run", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1");
+  await page.locator("button.cta").click();
+
+  await expect(page.locator("main.sheet")).toContainText("Measured impact");
+  await expect(page.locator("main.sheet")).toContainText("Idle CPU");
+
+  const trace = await page.evaluate(() => ({
+    measure: (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure"),
+    apply: (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply"),
+    after: (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure_after"),
+    run: window.__OSSI_TEST__?.getLastRun(),
+  }));
+
+  expect(trace.measure).toHaveLength(1);
+  expect(trace.apply).toHaveLength(1);
+  expect(trace.after).toHaveLength(1);
+  const measureRev = (trace.measure[0]?.args as { revision: string }).revision;
+  const applyArgs = trace.apply[0]?.args as { revision: string; withMeasurement: boolean };
+  expect(measureRev).toBe(applyArgs.revision);
+  expect(applyArgs.withMeasurement).toBe(true);
+  expect((trace.after[0]?.args as { run: string }).run).toBe(trace.run?.id);
+  expect(trace.run?.measurements.before?.status).toBe("ok");
+  expect(trace.run?.measurements.after?.status).toBe("ok");
+});
+
+test("E3: cancelled before-measurement never auto-applies and lets user go back or apply without measurement", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1&measureMode=cancelled");
+  await page.locator("button.cta").click();
+
+  await expect(page.locator(".dial")).toHaveAttribute("aria-label", "Measurement stopped");
+  await expect(page.locator(".under")).toContainText("No settings were changed yet.");
+  let applyCount = await page.evaluate(() => (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply").length);
+  expect(applyCount).toBe(0);
+
+  await page.getByRole("button", { name: "Back to plan" }).click();
+  await expect(page.getByRole("radiogroup", { name: "Plan" })).toBeVisible();
+  applyCount = await page.evaluate(() => (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply").length);
+  expect(applyCount).toBe(0);
+
+  await page.locator("button.cta").click();
+  await expect(page.locator(".dial")).toHaveAttribute("aria-label", "Measurement stopped");
+  await page.getByRole("button", { name: "Apply without measurement" }).click();
+  await expect(page.locator("main.sheet")).toContainText("Not measured.");
+
+  const applyArgs = await page.evaluate(
+    () => (window.__OSSI_TEST__?.calls ?? []).find((c) => c.cmd === "apply")?.args as { withMeasurement: boolean } | undefined,
+  );
+  expect(applyArgs?.withMeasurement).toBe(false);
+});
+
+test("E3: disturbed baseline explains sample counts, does not auto-apply, and supports retry or selection change", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1&measureMode=disturbed");
+  await page.locator("button.cta").click();
+
+  await expect(page.locator(".dial")).toHaveAttribute("aria-label", "Baseline was disturbed");
+  await expect(page.locator(".under")).toContainText("22 of 30 samples");
+  const applyCount = await page.evaluate(() => (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply").length);
+  expect(applyCount).toBe(0);
+
+  // Return to plan, change a selection so revision updates, then measure cleanly and apply.
+  await page.getByRole("button", { name: "Back to plan" }).click();
+  await page.locator("main.sheet button[role='switch']").first().click();
+  await expect(page.locator("main.sheet")).toContainText("1 unchecked, remembered for next time");
+
+  await page.evaluate(() => {
+    if (window.__OSSI_TEST__) window.__OSSI_TEST__.faults.measureMode = "ok";
+  });
+  await page.locator("button.cta").click();
+  await expect(page.locator("main.sheet")).toContainText("Measured impact");
+
+  const measureCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "measure"),
+  );
+  const applyCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply"),
+  );
+  expect(measureCalls).toHaveLength(2);
+  expect(applyCalls).toHaveLength(1);
+  const firstRev = (measureCalls[0]?.args as { revision: string }).revision;
+  const secondRev = (measureCalls[1]?.args as { revision: string }).revision;
+  expect(firstRev).not.toBe(secondRev);
+  expect((applyCalls[0]?.args as { revision: string }).revision).toBe(secondRev);
+});
+
+test("E3: failed before-measurement never auto-applies and allows continuing without measurement", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1&measureMode=fail");
+  await page.locator("button.cta").click();
+
+  await expect(page.locator(".dial")).toHaveAttribute("aria-label", "Measurement could not finish");
+  await expect(page.locator(".under")).toContainText("simulated sampler failure");
+  const applyBefore = await page.evaluate(() => (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply").length);
+  expect(applyBefore).toBe(0);
+
+  await page.getByRole("button", { name: "Apply without measurement" }).click();
+  await expect(page.locator("main.sheet")).toContainText("Not measured.");
+});
+
+test("E3: error during after-measurement keeps applied run and opens report without a second Apply", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1&failAfterOnce=1");
+  await page.locator("button.cta").click();
+
+  await expect(page.locator(".dial")).toHaveAttribute("aria-label", "After measurement could not finish");
+  await expect(page.locator(".under")).toContainText("Your changes have already been applied and saved.");
+  await expect(page.locator(".under")).not.toContainText("Nothing was changed");
+
+  await page.getByRole("button", { name: "View report" }).click();
+  await expect(page.locator("main.sheet h1")).toContainText("Optimized");
+
+  const applyCalls = await page.evaluate(() =>
+    (window.__OSSI_TEST__?.calls ?? []).filter((c) => c.cmd === "apply"),
+  );
+  expect(applyCalls).toHaveLength(1);
+});
+
+test("E3: plan screen with measurement toggle fits 900x600 without outer overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await openAndScan(page, "scenario=four-offered&measure=1");
+
+  const overflow = await page.evaluate(() => {
+    const win = document.querySelector(".win");
+    const cta = document.querySelector(".under button.cta");
+    if (!win || !cta) return { ok: false, reason: "missing elements" };
+    const winRect = win.getBoundingClientRect();
+    const ctaRect = cta.getBoundingClientRect();
+    return {
+      ok: win.scrollWidth <= win.clientWidth && win.scrollHeight <= win.clientHeight && ctaRect.bottom <= winRect.bottom,
+      ctaBottom: ctaRect.bottom,
+      winBottom: winRect.bottom,
+    };
+  });
+  expect(overflow.ok).toBe(true);
+});

@@ -1,8 +1,12 @@
 import type {
+  Comparison_Serialize,
   Cost,
   Finding_Serialize,
   Group,
+  MeasureStatus,
+  Measurement_Serialize,
   OsInfo,
+  Phase,
   PlanItem_Serialize,
   PlanKind,
   Plan_Serialize,
@@ -15,6 +19,7 @@ import type {
   ScanResult_Serialize,
   Skipped,
   TweakInfo,
+  UndoReport_Serialize,
 } from "../../src/shared/bindings";
 
 export const SCAN_ID = "scan-anon-0001";
@@ -406,13 +411,38 @@ export function buildScenarioPlans(scenario: ScenarioId, excluded: Set<string>):
   };
 }
 
-export function buildAppliedRun(kind: PlanKind, plan: Plan_Serialize): Run_Serialize {
+export function buildMeasurement(phase: Phase, status: MeasureStatus = "ok"): Measurement_Serialize {
+  const discarded = status === "disturbed" ? 22 : 0;
+  return {
+    phase,
+    started_at: phase === "before" ? "2026-01-15T10:00:30Z" : "2026-01-15T10:01:30Z",
+    conditions: {
+      power_source: known("ac"),
+      uptime_s: known(900),
+      samples_total: 30,
+      samples_discarded: discarded,
+    },
+    status,
+    metrics: [
+      { id: "cpu_idle", value: known({ median: phase === "before" ? 2.4 : 2.1, p25: 1.9, p75: 2.7 }) },
+      { id: "mem_used", value: known({ median: phase === "before" ? 5400 : 5100, p25: 5050, p75: 5450 }) },
+    ],
+    boot: { unknown: "skipped" },
+  };
+}
+
+export function buildAppliedRun(
+  kind: PlanKind,
+  plan: Plan_Serialize,
+  before: Measurement_Serialize | null = null,
+  scanId: string = SCAN_ID,
+): Run_Serialize {
   const selected = plan.items.filter((i) => i.selected);
   return {
     id: RUN_ID,
     schema: 1,
     plan: kind,
-    scan_id: SCAN_ID,
+    scan_id: scanId,
     catalog_version: CATALOG_VERSION,
     started_at: "2026-01-15T10:01:00Z",
     finished_at: "2026-01-15T10:01:02Z",
@@ -428,10 +458,25 @@ export function buildAppliedRun(kind: PlanKind, plan: Plan_Serialize): Run_Seria
       tweak: item.tweak,
       phase: 1,
       status: "applied",
-      snapshot: null,
+      snapshot:
+        item.changes.filter((c) => c.selected).length > 1
+          ? {
+              taken_at: "2026-01-15T10:01:00Z",
+              ops: item.changes
+                .filter((c) => c.selected)
+                .map((c, idx) => ({
+                  op: idx,
+                  kind: c.target.type,
+                  target: c.target,
+                  before: c.current,
+                  written: c.desired,
+                  created: [],
+                })),
+            }
+          : null,
       error: null,
     })),
-    measurements: { before: null, after: null },
+    measurements: { before, after: null },
     undo: [],
     confirmed_at: null,
     reopen: null,
@@ -439,13 +484,158 @@ export function buildAppliedRun(kind: PlanKind, plan: Plan_Serialize): Run_Seria
 }
 
 export function buildReport(run: Run_Serialize): RunReport_Serialize {
+  const comparisons: Comparison_Serialize[] | null =
+    run.measurements.before && run.measurements.after
+      ? [
+          {
+            id: "cpu_idle",
+            before: known(2.4),
+            after: known(2.1),
+            change: -0.3,
+            verdict: "no_difference",
+            note: null,
+          },
+          {
+            id: "mem_used",
+            before: known(5400),
+            after: known(5100),
+            change: -300,
+            verdict: "better",
+            note: null,
+          },
+          {
+            id: "processes",
+            before: known(160),
+            after: known(130),
+            change: -30,
+            verdict: "observed",
+            note: null,
+          },
+          {
+            id: "services",
+            before: known(90),
+            after: known(96),
+            change: 6,
+            verdict: "observed",
+            note: null,
+          },
+        ]
+      : null;
+  const undoneTweaks = new Set(
+    run.undo
+      .filter((u) => u.status === "restored" || u.status === "restored_pending_reboot")
+      .map((u) => u.tweak),
+  );
   return {
     run,
-    comparisons: null,
+    comparisons,
     owned: {
-      undoable: run.items.map((i) => i.tweak),
+      undoable: run.items.filter((i) => i.status === "applied" && !undoneTweaks.has(i.tweak)).map((i) => i.tweak),
       irreversible: [],
     },
+  };
+}
+
+export function buildWaitingRun(): Run_Serialize {
+  return {
+    id: "0194000000000002",
+    schema: 1,
+    plan: "optimized",
+    scan_id: SCAN_ID,
+    catalog_version: CATALOG_VERSION,
+    started_at: "2026-01-15T10:01:00Z",
+    finished_at: null,
+    state: "pending_reboot",
+    restore_point: {
+      outcome: "created",
+      sequence: 1,
+      created_at: "2026-01-15T10:01:00Z",
+      code: null,
+      duration_ms: 410,
+    },
+    items: [
+      { tweak: "gaming.game-mode.on", phase: 1, status: "applied", snapshot: null, error: null },
+      { tweak: "power.plan.performance", phase: 1, status: "applied", snapshot: null, error: null },
+      { tweak: "gaming.hags.on", phase: 1, status: "pending_reboot", snapshot: null, error: null },
+    ],
+    measurements: { before: null, after: null },
+    undo: [],
+    confirmed_at: null,
+    reopen: { state: "scheduled", at: "2026-01-15T10:01:02Z", expires_at: "2026-01-22T10:01:02Z", detail: null },
+  };
+}
+
+export function buildIssueHistoryReport(): RunReport_Serialize {
+  const run: Run_Serialize = {
+    id: "0194000000000003",
+    schema: 1,
+    plan: "all_in",
+    scan_id: SCAN_ID,
+    catalog_version: CATALOG_VERSION,
+    started_at: "2026-01-15T10:01:00Z",
+    finished_at: "2026-01-15T10:01:04Z",
+    state: "completed",
+    restore_point: {
+      outcome: "disabled",
+      sequence: null,
+      created_at: null,
+      code: null,
+      duration_ms: 25,
+    },
+    items: [
+      { tweak: "gaming.game-mode.on", phase: 1, status: "applied", snapshot: null, error: null },
+      { tweak: "gaming.hags.on", phase: 1, status: "applied", snapshot: null, error: null },
+      { tweak: "power.plan.performance", phase: 1, status: "applied", snapshot: null, error: null },
+      {
+        tweak: "background.edge.background-mode.off",
+        phase: 1,
+        status: "failed_not_restored",
+        snapshot: null,
+        error: { op: 0, phase: "write", code: 5, reason: "access_denied", message: "access denied on registry key" },
+      },
+    ],
+    measurements: {
+      before: buildMeasurement("before", "disturbed"),
+      after: buildMeasurement("after", "ok"),
+    },
+    undo: [
+      { at: "2026-01-16T09:00:00Z", tweak: "gaming.hags.on", status: "drifted", released: [], error: null },
+      { at: "2026-01-16T09:05:00Z", tweak: "power.plan.performance", status: "restored", released: [0], error: null },
+    ],
+    confirmed_at: "2026-01-15T10:01:04Z",
+    reopen: null,
+  };
+  return {
+    run,
+    comparisons: [
+      {
+        id: "cpu_idle",
+        before: known(2.4),
+        after: known(2.1),
+        change: null,
+        verdict: "unavailable",
+        note: "disturbed",
+      },
+      {
+        id: "mem_used",
+        before: known(5400),
+        after: known(5100),
+        change: null,
+        verdict: "unavailable",
+        note: "disturbed",
+      },
+    ],
+    owned: {
+      undoable: ["gaming.game-mode.on", "gaming.hags.on"],
+      irreversible: [],
+    },
+  };
+}
+
+export function buildSingleUndoResult(runId: string, tweak: string): UndoReport_Serialize {
+  return {
+    items: [{ run: runId, tweak, status: "restored", error: null }],
+    reboot: "none",
   };
 }
 
@@ -456,12 +646,12 @@ export function buildRunSummary(run: Run_Serialize): RunSummary_Serialize {
     started_at: run.started_at,
     state: run.state,
     applied: run.items.filter((i) => i.status === "applied").length,
-    pending: 0,
-    failed: 0,
+    pending: run.items.filter((i) => i.status === "pending_reboot" || i.status === "pending_sign_out" || i.status === "in_progress").length,
+    failed: run.items.filter((i) => i.status === "failed" || i.status === "failed_not_restored").length,
     skipped: 0,
-    reverted: 0,
-    not_effective: 0,
-    undone: 0,
+    reverted: run.items.filter((i) => i.status === "reverted").length,
+    not_effective: run.items.filter((i) => i.status === "not_effective").length,
+    undone: run.undo.filter((u) => u.status === "restored" || u.status === "restored_pending_reboot").length,
     restore_point: run.restore_point?.outcome ?? null,
   };
 }

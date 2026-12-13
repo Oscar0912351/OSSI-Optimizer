@@ -66,7 +66,14 @@ function Dialog({
       <p>{sub}</p>
       <Notes releases={releases} />
       {progress != null && (
-        <div className="bar-track" aria-hidden="true">
+        <div
+          className="bar-track"
+          role="progressbar"
+          aria-label={en.update.downloadingShort}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress)}
+        >
           <span style={{ transform: `scaleX(${progress / 100})` }} />
         </div>
       )}

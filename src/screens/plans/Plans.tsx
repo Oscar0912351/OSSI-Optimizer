@@ -6,7 +6,7 @@ import { Arrow } from "../../shared/ui/icons";
 import { Dot, ErrorFlag, Facts, Group, Segmented, Sheet, Switch, Under } from "../../shared/ui/parts";
 import { useFlow, type Screen } from "../../app/store";
 import { Details } from "./Details";
-import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planOutcome, skipHeading } from "./planText";
+import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planOutcome, settingCount, skipHeading } from "./planText";
 
 type PlanScreen = Extract<Screen, { name: "plan_ready" }>;
 
@@ -33,6 +33,8 @@ export function Plans({ screen }: { screen: PlanScreen }) {
   const applyPlan = useFlow((s) => s.applyPlan);
   const setOverlay = useFlow((s) => s.setOverlay);
   const excludedSaving = useFlow((s) => s.excluded.saving);
+  const measure = useFlow((s) => s.prefs.measure);
+  const setPrefs = useFlow((s) => s.setPrefs);
   const kind = screen.view;
   const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
   const outcome = planOutcome(plan, kind, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
@@ -42,6 +44,12 @@ export function Plans({ screen }: { screen: PlanScreen }) {
       <Under>
         <Segmented label={en.plans.choose} value={kind} options={KINDS} onChange={setPlansView} />
         <Facts facts={outcome.facts} />
+        {!outcome.empty && (
+          <div className="measure-opt">
+            <span id="plan-measure">{en.plans.measureBeforeApply}</span>
+            <Switch on={measure} labelledBy="plan-measure" disabled={screen.saving} onChange={(on) => void setPrefs({ measure: on })} />
+          </div>
+        )}
         {kind === "optimized" ? (
           <button className="cta" disabled={blocked} onClick={() => void applyPlan("optimized", plan.revision)}>
             {outcome.ctaLabel}
@@ -88,7 +96,7 @@ function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
         left > 0 && (
           <button className="ghost" aria-pressed={showSkipped} onClick={() => setShowSkipped(!showSkipped)}>
             {showSkipped ? en.plans.showChanges : en.inspect.notIncluded}
-            <em className="num">{showSkipped ? plan.summary.changes : left}</em>
+            <em className="num">{showSkipped ? plan.summary.count : left}</em>
           </button>
         )
       }
@@ -183,9 +191,16 @@ function Changes({
           )}
         </div>
       )}
-      {performance.length > 0 && <Group title={en.plans.performance} note={changeCount(performance)} />}
+      {performance.length > 0 && (
+        <Group title={en.plans.performance} note={en.plans.groupCount(settingCount(performance), changeCount(performance))} />
+      )}
       {performance.map(row)}
-      {comfort.length > 0 && <Group title={en.plans.comfort} note={`${changeCount(comfort)} · ${en.inspect.comfortNote.toLowerCase()}`} />}
+      {comfort.length > 0 && (
+        <Group
+          title={en.plans.comfort}
+          note={`${en.plans.groupCount(settingCount(comfort), changeCount(comfort))} · ${en.inspect.comfortNote.toLowerCase()}`}
+        />
+      )}
       {comfort.map(row)}
     </>
   );
@@ -202,6 +217,11 @@ function Row({ item, items, screen, open, onToggle }: { item: PlanItem_Serialize
   const title = tweakTitle(item.tweak);
   const red = isRedCost(item.costs);
   const entries = item.changes.filter((c) => c.id);
+  const selectedEntries = entries.filter((c) => c.selected).length;
+  const tagParts = [
+    entries.length > 1 ? en.plans.targetsOf(selectedEntries, entries.length) : item.changes.length > 1 ? en.plans.targetsCount(item.changes.length) : null,
+    costTag(item.costs, item.reboot) || null,
+  ].filter(Boolean);
   const requirement = !item.selected ? catalog[item.tweak]?.requires.find((q) => items.some((i) => i.tweak === q && !i.selected)) : undefined;
   const toggleAll = () =>
     entries.length > 0
@@ -217,7 +237,7 @@ function Row({ item, items, screen, open, onToggle }: { item: PlanItem_Serialize
         <button className="t" aria-expanded={open} onClick={onToggle}>
           {title}
         </button>
-        <span className={red ? "tag red" : "tag"}>{costTag(item.costs, item.reboot)}</span>
+        <span className={red ? "tag red num" : "tag num"}>{tagParts.join(" · ")}</span>
         <Switch on={item.selected} label={title} disabled={screen.saving || requirement !== undefined} onChange={toggleAll} />
         <span className="b">{requirement ? en.inspect.requires(tweakTitle(requirement)) : en.tweaks[item.tweak]?.body}</span>
         {open && <Details item={item} profile={screen.scan.profile} />}

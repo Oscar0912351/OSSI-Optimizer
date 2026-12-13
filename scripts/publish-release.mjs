@@ -11,6 +11,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspectAuthenticode } from "./authenticode.mjs";
 import { archiveRelease, pendingPath, renderMarkdown } from "./changes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,6 +19,7 @@ const releaseDir = join(root, "release");
 const manifestPath = join(releaseDir, "latest.json");
 const REPO = "https://github.com/Oscar0912351/optimizer";
 const prerelease = process.argv.includes("--prerelease");
+const allowUnsigned = process.argv.includes("--allow-unsigned");
 
 function fail(msg) {
   console.error(`Error: ${msg}`);
@@ -67,6 +69,25 @@ if (!verify(null, signedMessage, pubKey, Buffer.from(signature, "base64"))) {
     "The signature in latest.json does not verify against the embedded public key. " +
       "Was the file signed with another key? Run a fresh build.",
   );
+}
+
+// Verify Authenticode status: public releases require a valid Windows code
+// signature unless explicitly overridden with --allow-unsigned. Pre-releases
+// warn clearly so VM/pilot test builds remain possible before certificate setup.
+const installerSig = inspectAuthenticode(stagedExe);
+const appExe = join(root, "target", "release", "ossi-optimizer.exe");
+const appSig = existsSync(appExe) ? inspectAuthenticode(appExe) : null;
+const unsigned = !installerSig.valid || (appSig !== null && !appSig.valid);
+if (unsigned) {
+  const detail = `installer=${installerSig.status}${appSig ? `, app=${appSig.status}` : ""}`;
+  if (!prerelease && !allowUnsigned) {
+    fail(
+      `Public release blocked: Authenticode signature is not valid (${detail}). ` +
+        'Sign the app and installer first, publish a test build with "--prerelease", ' +
+        'or pass "--allow-unsigned" to override explicitly.',
+    );
+  }
+  console.warn(`Warning: publishing without a valid Authenticode signature (${detail}).`);
 }
 
 // Warn if the nsis folder holds a newer build than the staged one.

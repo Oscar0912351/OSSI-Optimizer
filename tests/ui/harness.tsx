@@ -4,17 +4,22 @@ import "../../src/shared/theme/base.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { CommandError, PlanKind, Run_Serialize } from "../../src/shared/bindings";
+import type { CommandError, Measurement_Serialize, Phase, PlanKind, Run_Serialize } from "../../src/shared/bindings";
 import { App } from "../../src/app/App";
 import {
   ANON_SCAN,
   CATALOG_INFO,
   FOUR_OFFERED_ITEMS,
   OS_INFO,
+  SCAN_ID,
   buildAppliedRun,
+  buildIssueHistoryReport,
+  buildMeasurement,
   buildReport,
   buildRunSummary,
   buildScenarioPlans,
+  buildSingleUndoResult,
+  buildWaitingRun,
   type ScenarioId,
 } from "./fixtures";
 
@@ -23,17 +28,22 @@ interface RecordedCall {
   args: unknown;
 }
 
+type MeasureMode = "ok" | "disturbed" | "cancelled" | "fail";
+
 interface Faults {
   failSaveOnce: boolean;
   lostSaveReplyOnce: boolean;
   failRefreshOnce: boolean;
   delayApplyMs: number;
+  measureMode: MeasureMode;
+  failAfterOnce: boolean;
 }
 
 interface TestControl {
   calls: RecordedCall[];
   faults: Faults;
   getExcluded: () => string[];
+  getLastRun: () => Run_Serialize | null;
   mutateEngineExcluded: (ids: string[], excluded: boolean) => void;
 }
 
@@ -45,10 +55,34 @@ declare global {
 
 const params = new URLSearchParams(location.search);
 const scenario = (params.get("scenario") ?? "four-offered") as ScenarioId;
+const startMode = params.get("start") ?? "ready";
+const unknownPcFields = params.get("unknownPc") === "1";
+const pendingReboot = params.get("pendingReboot") === "1";
+const persistState = params.get("persist") === "1";
+const STORAGE_PREFIX = "__OSSI_HARNESS__:";
+
+interface PersistedState {
+  excluded: string[];
+  lastRun: Run_Serialize | null;
+  scanCount: number;
+  currentScanId: string;
+}
+
+const persisted: PersistedState | null = (() => {
+  if (!persistState || !window.name.startsWith(STORAGE_PREFIX)) return null;
+  try {
+    return JSON.parse(window.name.slice(STORAGE_PREFIX.length)) as PersistedState;
+  } catch {
+    return null;
+  }
+})();
+
 const initialExcluded = new Set<string>(
-  scenario === "four-deselected"
-    ? FOUR_OFFERED_ITEMS.map((i) => i.tweak)
-    : (params.get("excluded")?.split(",").filter(Boolean) ?? []),
+  persisted
+    ? persisted.excluded
+    : scenario === "four-deselected"
+      ? FOUR_OFFERED_ITEMS.map((i) => i.tweak)
+      : (params.get("excluded")?.split(",").filter(Boolean) ?? []),
 );
 
 const calls: RecordedCall[] = [];
@@ -57,15 +91,37 @@ const faults: Faults = {
   lostSaveReplyOnce: params.get("lostSaveReply") === "1",
   failRefreshOnce: params.get("failRefresh") === "1",
   delayApplyMs: Number(params.get("delayApplyMs") ?? 0),
+  measureMode: (params.get("measureMode") ?? "ok") as MeasureMode,
+  failAfterOnce: params.get("failAfterOnce") === "1",
 };
 
-let lastRun: Run_Serialize | null = null;
-let uiPrefs = { measure: false, first_plan: "optimized" as PlanKind, welcomed: true };
+let scanCount = persisted?.scanCount ?? 0;
+let currentScanId = persisted?.currentScanId ?? SCAN_ID;
+let beforeBaseline: { scanId: string; revision: string; measurement: Measurement_Serialize } | null = null;
+let lastRun: Run_Serialize | null = persisted
+  ? persisted.lastRun
+  : startMode === "history-issues"
+    ? buildIssueHistoryReport().run
+    : null;
+const issueReport = startMode === "history-issues" ? buildIssueHistoryReport() : null;
+let uiPrefs = { measure: params.get("measure") === "1", first_plan: "optimized" as PlanKind, welcomed: true };
+
+function savePersisted() {
+  if (!persistState) return;
+  const payload: PersistedState = {
+    excluded: [...initialExcluded].sort(),
+    lastRun,
+    scanCount,
+    currentScanId,
+  };
+  window.name = STORAGE_PREFIX + JSON.stringify(payload);
+}
 
 window.__OSSI_TEST__ = {
   calls,
   faults,
   getExcluded: () => [...initialExcluded].sort(),
+  getLastRun: () => lastRun,
   mutateEngineExcluded: (ids, excluded) => {
     for (const id of ids) {
       if (excluded) initialExcluded.add(id);
@@ -84,8 +140,14 @@ mockIPC(
     calls.push({ cmd, args });
     switch (cmd) {
       case "launch_run":
-        return null;
+        return lastRun && lastRun.state === "pending_reboot" ? lastRun.id : null;
       case "startup_check":
+        if (startMode === "waiting") {
+          return { state: "waiting", os: OS_INFO, run: buildWaitingRun() };
+        }
+        if (lastRun && lastRun.state === "pending_reboot") {
+          return { state: "waiting", os: OS_INFO, run: lastRun };
+        }
         return { state: "ready", os: OS_INFO, last: lastRun ? buildRunSummary(lastRun) : null };
       case "account_status":
         return { state: "guest" };
@@ -102,8 +164,43 @@ mockIPC(
         return CATALOG_INFO;
       case "excluded":
         return [...initialExcluded].sort();
-      case "scan":
-        return ANON_SCAN;
+      case "scan": {
+        scanCount += 1;
+        currentScanId = scanCount === 1 ? SCAN_ID : `${SCAN_ID}-${scanCount}`;
+        beforeBaseline = null;
+        if (unknownPcFields) {
+          return {
+            ...ANON_SCAN,
+            scan_id: currentScanId,
+            profile: {
+              ...ANON_SCAN.profile,
+              security: {
+                ...ANON_SCAN.profile.security,
+                tamper_protection: { unknown: "needs_elevation" },
+                secure_boot: { unknown: "not_applicable" },
+              },
+            },
+          };
+        }
+        return { ...ANON_SCAN, scan_id: currentScanId };
+      }
+      case "measure": {
+        const { phase, revision } = args as { phase: Phase; revision: string | null };
+        if (phase === "before") beforeBaseline = null;
+        if (faults.measureMode === "cancelled") {
+          return commandError({ kind: "measure", error: { error: "cancelled" } });
+        }
+        if (faults.measureMode === "fail") {
+          return commandError({ kind: "internal", message: "simulated sampler failure" });
+        }
+        const measurement = buildMeasurement(phase, faults.measureMode === "disturbed" ? "disturbed" : "ok");
+        if (phase === "before" && revision && measurement.status === "ok") {
+          beforeBaseline = { scanId: currentScanId, revision, measurement };
+        }
+        return measurement;
+      }
+      case "cancel_measure":
+        return null;
       case "build_plans":
         if (faults.failRefreshOnce) {
           faults.failRefreshOnce = false;
@@ -128,6 +225,8 @@ mockIPC(
           if (excluded) initialExcluded.add(id);
           else initialExcluded.delete(id);
         }
+        beforeBaseline = null;
+        savePersisted();
         if (faults.lostSaveReplyOnce) {
           faults.lostSaveReplyOnce = false;
           return commandError({ kind: "internal", message: "lost IPC reply after commit" });
@@ -135,7 +234,17 @@ mockIPC(
         return [...initialExcluded].sort();
       }
       case "apply": {
-        const { kind, revision } = args as { kind: PlanKind; excluded: string[]; revision: string };
+        const { kind, revision, withMeasurement } = args as {
+          kind: PlanKind;
+          excluded: string[];
+          revision: string;
+          withMeasurement: boolean;
+        };
+        const baseline =
+          withMeasurement && beforeBaseline && beforeBaseline.scanId === currentScanId && beforeBaseline.revision === revision
+            ? beforeBaseline.measurement
+            : null;
+        beforeBaseline = null;
         if (faults.delayApplyMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, faults.delayApplyMs));
         }
@@ -147,14 +256,128 @@ mockIPC(
             error: { error: "plan_changed", expected: revision, actual: current.revision },
           });
         }
-        lastRun = buildAppliedRun(kind, current);
+        const applied = buildAppliedRun(kind, current, baseline, currentScanId);
+        if (pendingReboot && applied.items.some((i) => i.tweak === "gaming.hags.on")) {
+          lastRun = {
+            ...applied,
+            state: "pending_reboot",
+            finished_at: null,
+            items: applied.items.map((i) =>
+              i.tweak === "gaming.hags.on" ? { ...i, status: "pending_reboot" as const } : i,
+            ),
+            reopen: {
+              state: "scheduled",
+              at: "2026-01-15T10:01:02Z",
+              expires_at: "2026-01-22T10:01:02Z",
+              detail: null,
+            },
+          };
+        } else {
+          lastRun = applied;
+        }
+        savePersisted();
         return lastRun;
       }
-      case "measure_after":
+      case "set_reopen_after_restart": {
+        const { on } = args as { run: string; on: boolean };
+        const reopen = {
+          state: on ? ("scheduled" as const) : ("turned_off" as const),
+          at: "2026-01-15T10:01:03Z",
+          expires_at: on ? "2026-01-22T10:01:02Z" : null,
+          detail: null,
+        };
+        if (lastRun) {
+          lastRun = { ...lastRun, reopen };
+          savePersisted();
+        }
+        return reopen;
+      }
+      case "confirm_run": {
+        if (lastRun && lastRun.state === "pending_reboot") {
+          const changes = lastRun.items
+            .filter((i) => i.status === "pending_reboot")
+            .map((i) => ({ tweak: i.tweak, from: "pending_reboot" as const, to: "applied" as const }));
+          lastRun = {
+            ...lastRun,
+            state: "completed",
+            finished_at: "2026-01-15T10:03:00Z",
+            confirmed_at: "2026-01-15T10:03:00Z",
+            reopen: null,
+            items: lastRun.items.map((i) =>
+              i.status === "pending_reboot" ? { ...i, status: "applied" as const } : i,
+            ),
+          };
+          savePersisted();
+          return { restart: { restart: "done" }, changes, run: lastRun };
+        }
+        return { restart: { restart: "done" }, changes: [], run: lastRun ?? buildWaitingRun() };
+      }
+      case "measure_after": {
+        if (faults.failAfterOnce) {
+          faults.failAfterOnce = false;
+          return commandError({ kind: "internal", message: "simulated after-measurement failure" });
+        }
+        if (lastRun && lastRun.measurements.before && !lastRun.measurements.after) {
+          lastRun = {
+            ...lastRun,
+            measurements: { ...lastRun.measurements, after: buildMeasurement("after", "ok") },
+          };
+          savePersisted();
+        }
         return lastRun ? buildReport(lastRun) : null;
-      case "report":
+      }
+      case "report": {
+        const { run } = (args as { run?: string }) ?? {};
+        if (issueReport && (!run || run === issueReport.run.id)) return issueReport;
         return lastRun ? buildReport(lastRun) : null;
+      }
+      case "undo": {
+        const { run, only } = args as { run: string; only: string[] | null; force: boolean };
+        const target = only?.[0];
+        if (target) {
+          initialExcluded.add(target);
+          if (lastRun && lastRun.id === run) {
+            lastRun = {
+              ...lastRun,
+              undo: [...lastRun.undo, { at: "2026-01-16T10:00:00Z", tweak: target, status: "restored", released: [0], error: null }],
+            };
+          }
+          savePersisted();
+          return buildSingleUndoResult(run, target);
+        }
+        const alreadyUndone = new Set((lastRun?.undo ?? []).filter((u) => u.status === "restored").map((u) => u.tweak));
+        const remaining = (lastRun?.items ?? []).filter((i) => i.status === "applied" && !alreadyUndone.has(i.tweak));
+        if (lastRun && lastRun.id === run) {
+          lastRun = {
+            ...lastRun,
+            undo: [
+              ...lastRun.undo,
+              ...remaining.map((i) => ({
+                at: "2026-01-16T10:05:00Z",
+                tweak: i.tweak,
+                status: "restored" as const,
+                released: [0],
+                error: null,
+              })),
+            ],
+          };
+          savePersisted();
+        }
+        const items = remaining.map((i) => ({
+          run,
+          tweak: i.tweak,
+          status: "restored" as const,
+          error: null,
+        }));
+        return { items, reboot: "none" };
+      }
       case "history":
+        if (issueReport) {
+          return {
+            runs: [buildRunSummary(issueReport.run)],
+            owned: { [issueReport.run.id]: issueReport.owned },
+          };
+        }
         return lastRun
           ? { runs: [buildRunSummary(lastRun)], owned: { [lastRun.id]: buildReport(lastRun).owned } }
           : { runs: [], owned: {} };

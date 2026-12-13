@@ -33,10 +33,11 @@ export const commands = {
 	scan: (options?: InvokeOptions) => __TAURI_INVOKE<ScanResult_Serialize>("scan", undefined, options),
 	/**
 	 *  Measures for 30 seconds (06 §4.1) with progress once a second on
-	 *  `measure://progress`. A before measurement is kept and stored in the
-	 *  run when it is applied. `cancel_measure` stops it ("Skip measurement").
+	 *  `measure://progress`. A valid before measurement is kept bound to the
+	 *  active scan and approved plan revision until applied. `cancel_measure`
+	 *  stops it.
 	 */
-	measure: (phase: Phase, options?: InvokeOptions) => __TAURI_INVOKE<Measurement_Serialize>("measure", { phase }, options),
+	measure: (phase: Phase, revision: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Measurement_Serialize>("measure", { phase, revision }, options),
 	cancelMeasure: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_measure", undefined, options),
 	/**  Both plans from the latest scan and the saved deselections (04). */
 	buildPlans: (options?: InvokeOptions) => __TAURI_INVOKE<Plans_Serialize>("build_plans", undefined, options),
@@ -63,7 +64,7 @@ export const commands = {
 	 *  Progress goes to `apply://progress`. A run that waits for a restart gets
 	 *  the one-time task (B31); `set_reopen_after_restart` turns it off.
 	 */
-	apply: (kind: PlanKind, excluded: string[], revision: string, options?: InvokeOptions) => __TAURI_INVOKE<Run_Serialize>("apply", { kind, excluded, revision }, options),
+	apply: (kind: PlanKind, excluded: string[], revision: string, withMeasurement: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Run_Serialize>("apply", { kind, excluded, revision, withMeasurement }, options),
 	/**  Stops after the change that is being written (05 §7.4). */
 	cancelApply: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_apply", undefined, options),
 	/**
@@ -1730,7 +1731,7 @@ export type UacInfo = {
 };
 
 export type UiPrefs = {
-	/**  The idle measurement before the plan and after applying (06 §4). */
+	/**  Whether to take the 30-second idle measurement before applying and again afterwards (E3, 06 §4). */
 	measure: boolean,
 	/**  The plan shown first once a scan is done. */
 	first_plan: PlanKind,
@@ -1909,7 +1910,7 @@ export type UpdateStatus_Serialize = {
 
 export type VbsStatus = "off" | "enabled_not_running" | "running";
 
-export type Verdict = "better" | "worse" | "no_difference" | "unavailable";
+export type Verdict = "better" | "worse" | "observed" | "no_difference" | "unavailable";
 
 export type VolumeSettingKind = 
 /**

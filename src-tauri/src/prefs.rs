@@ -10,7 +10,7 @@ use specta::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UiPrefs {
-    /// The idle measurement before the plan and after applying (06 §4).
+    /// Whether to take the 30-second idle measurement before applying and again afterwards (E3, 06 §4).
     pub measure: bool,
     /// The plan shown first once a scan is done.
     pub first_plan: PlanKind,

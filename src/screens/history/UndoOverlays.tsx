@@ -49,6 +49,7 @@ export function UndoResult({ overlay }: { overlay: Extract<Overlay, { name: "und
   const restartNow = useFlow((s) => s.restartNow);
   const signOutNow = useFlow((s) => s.signOutNow);
   const keepInPlans = useFlow((s) => s.keepInPlans);
+  const openTab = useFlow((s) => s.openTab);
   const { result, single } = overlay;
   const count = (status: UndoStatus) => result.items.filter((i) => i.status === status).length;
   const drifted = result.items.filter((i) => i.status === "drifted");
@@ -65,7 +66,20 @@ export function UndoResult({ overlay }: { overlay: Extract<Overlay, { name: "und
   return (
     <Modal title={title} wide onClose={close}>
       {summary && <p className="num">{summary}</p>}
-      {restoredSingle && <p>{en.undo.excluded}</p>}
+      {restoredSingle && (
+        <p>
+          {en.undo.excluded}{" "}
+          <button
+            className="link"
+            onClick={() => {
+              close();
+              void openTab("settings");
+            }}
+          >
+            {en.report.openSettings}
+          </button>
+        </p>
+      )}
       {result.items
         .filter((i) => i.status === "failed" && i.error)
         .map((i) => (

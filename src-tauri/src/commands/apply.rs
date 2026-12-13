@@ -27,10 +27,17 @@ pub async fn apply(
     kind: PlanKind,
     excluded: Vec<String>,
     revision: String,
+    with_measurement: bool,
 ) -> Result<Run, CommandError> {
     let result = blocking(app, move |app, state| {
         let _task = state.begin_apply()?;
         let scan = state.scan().ok_or(CommandError::NoScan)?;
+        let before = if with_measurement {
+            state.take_before_for(&scan.scan_id, &revision)
+        } else {
+            state.set_before(None);
+            None
+        };
         let _com = ComScope::enter();
         let store = Store::system()?;
         let cancel = state.apply_cancel();
@@ -58,8 +65,17 @@ pub async fn apply(
             },
         )?;
         log::info!("apply: run {} is {:?}", run.id, run.state);
-        let run = match state.take_before() {
-            Some(before) => apply::record_measurement(&store, &run.id, before)?,
+        let run = match before {
+            Some(before) => match apply::record_measurement(&store, &run.id, before) {
+                Ok(updated) => updated,
+                Err(error) => {
+                    log::warn!(
+                        "apply: before measurement could not be stored in run {}: {error}",
+                        run.id
+                    );
+                    run
+                }
+            },
             None => run,
         };
         if run.state == RunState::PendingReboot {
@@ -181,6 +197,7 @@ pub async fn report(app: AppHandle, run: String) -> Result<Option<RunReport>, Co
 pub async fn measure_after(app: AppHandle, run: String) -> Result<Option<RunReport>, CommandError> {
     let result = blocking(app, move |app, state| {
         let _task = state.begin()?;
+        let _measuring = state.measuring();
         let store = Store::system()?;
         let cancel = state.measure_cancel();
         apply::measure_after(&store, &run, &cancel, |progress| {

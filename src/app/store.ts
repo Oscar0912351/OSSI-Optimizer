@@ -9,7 +9,6 @@ import {
   type History_Serialize,
   type ItemStatus,
   type MeasureProgress,
-  type Measurement_Serialize,
   type OsInfo,
   type PlanKind,
   type Plans_Serialize,
@@ -39,6 +38,26 @@ export type Blocking = Extract<
 >;
 
 
+/** Why a before-apply idle baseline did not finish cleanly (E3). */
+export type MeasureIssue =
+  | { kind: "cancelled" }
+  | { kind: "disturbed"; discarded: number; total: number }
+  | { kind: "failed"; error: CommandError };
+
+export type PlanReadyScreen = {
+  name: "plan_ready";
+  os: OsInfo;
+  scan: ScanResult_Serialize;
+  plans: Plans_Serialize;
+  warnings: Warning[];
+  /** The plan the dial and the sheet show (07b §10). */
+  view: PlanKind;
+  saving: boolean;
+  /** True while a deselection write or plan refresh has not yet confirmed the displayed plan. */
+  stale: boolean;
+  error: CommandError | null;
+};
+
 /** The flow (01 §7): one screen per state. */
 export type Screen =
   | { name: "booting" }
@@ -47,23 +66,24 @@ export type Screen =
   | { name: "waiting"; os: OsInfo; run: Run_Serialize; checking: boolean; restart: Restart | null; error: CommandError | null }
   | { name: "idle"; os: OsInfo; last: RunSummary_Serialize | null }
   | { name: "scanning"; os: OsInfo; progress: ScanProgress | null }
-  | { name: "measuring"; os: OsInfo; scan: ScanResult_Serialize; progress: MeasureProgress | null }
   | {
-      name: "plan_ready";
+      name: "measuring";
       os: OsInfo;
-      scan: ScanResult_Serialize;
-      before: Measurement_Serialize | null;
-      plans: Plans_Serialize;
-      warnings: Warning[];
-      /** The plan the dial and the sheet show (07b §10). */
-      view: PlanKind;
-      saving: boolean;
-      /** True while a deselection write or plan refresh has not yet confirmed the displayed plan. */
-      stale: boolean;
-      error: CommandError | null;
+      planScreen: PlanReadyScreen;
+      kind: PlanKind;
+      revision: string;
+      progress: MeasureProgress | null;
+      issue: MeasureIssue | null;
     }
+  | PlanReadyScreen
   | { name: "applying"; os: OsInfo; kind: PlanKind; run: Run_Serialize | null; statuses: Record<string, ItemStatus>; stopping: boolean }
-  | { name: "after"; os: OsInfo; run: Run_Serialize; progress: MeasureProgress | null }
+  | {
+      name: "after";
+      os: OsInfo;
+      run: Run_Serialize;
+      progress: MeasureProgress | null;
+      issue: { kind: "failed"; error: CommandError } | null;
+    }
   | { name: "report"; os: OsInfo; report: RunReport_Serialize }
   | { name: "failed"; os: OsInfo | null; error: CommandError };
 
@@ -165,6 +185,11 @@ interface Flow {
   boot: () => Promise<void>;
   scanThisPc: () => Promise<void>;
   skipMeasurement: () => Promise<void>;
+  retryBeforeMeasurement: () => Promise<void>;
+  applyWithoutMeasurement: () => Promise<void>;
+  backToPlanFromMeasurement: () => void;
+  retryAfterMeasurement: () => Promise<void>;
+  openAfterReport: () => Promise<void>;
   setPlansView: (view: PlanKind) => void;
   setExcluded: (ids: string[], excluded: boolean) => Promise<void>;
   refreshPlan: () => Promise<void>;
@@ -272,16 +297,104 @@ export const useFlow = create<Flow>((set, get) => {
     if (now.name === "plan_ready") set({ screen: { ...now, stale: true, saving: false, ...(error ? { error } : {}) } });
   };
 
+  const runAfterMeasurement = async (os: OsInfo, run: Run_Serialize) => {
+    set({ screen: { name: "after", os, run, progress: null, issue: null }, toasts: [] });
+    try {
+      const report = await commands.measureAfter(run.id);
+      if (report) set({ screen: { name: "report", os, report } });
+      else set({ screen: fromStartup(await commands.startupCheck()) });
+    } catch (error) {
+      const commandError = asCommandError(error);
+      console.error("after measurement failed", commandError);
+      set({ screen: { name: "after", os, run, progress: null, issue: { kind: "failed", error: commandError } } });
+    }
+  };
+
   /** After apply or confirmation: wait for a restart, measure, or report (07 §5.5–§5.7). */
   const finishRun = async (os: OsInfo, run: Run_Serialize) => {
     if (pendingItems(run).length > 0) {
       set({ screen: { name: "waiting", os, run, checking: false, restart: null, error: null } });
       return;
     }
-    if (wantsAfter(run)) set({ screen: { name: "after", os, run, progress: null }, toasts: [] });
-    const report = await commands.measureAfter(run.id);
-    if (report) set({ screen: { name: "report", os, report } });
-    else set({ screen: fromStartup(await commands.startupCheck()) });
+    if (!wantsAfter(run)) {
+      try {
+        const report = await commands.report(run.id);
+        if (report) set({ screen: { name: "report", os, report } });
+        else set({ screen: fromStartup(await commands.startupCheck()) });
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("loading report after apply failed", commandError);
+        set({ screen: { name: "after", os, run, progress: null, issue: { kind: "failed", error: commandError } } });
+      }
+      return;
+    }
+    await runAfterMeasurement(os, run);
+  };
+
+  const executeApply = async (planScreen: PlanReadyScreen, kind: PlanKind, revision: string, withMeasurement: boolean) => {
+    const os = planScreen.os;
+    set({ screen: { name: "applying", os, kind, run: null, statuses: {}, stopping: false }, overlay: null, toasts: [] });
+    try {
+      const run = await commands.apply(kind, [], revision, withMeasurement);
+      await finishRun(os, run);
+    } catch (error) {
+      const commandError = asCommandError(error);
+      if (commandError.kind === "apply" && commandError.error.error === "plan_changed") {
+        set({ screen: { ...planScreen, saving: true, stale: true, error: commandError }, overlay: null });
+        try {
+          await rebuildPlans(commandError);
+        } catch (refreshError) {
+          markPlanStale(asCommandError(refreshError));
+        }
+        return;
+      }
+      fail(commandError);
+    }
+  };
+
+  const runBeforeMeasurement = async (planScreen: PlanReadyScreen, kind: PlanKind, revision: string) => {
+    const os = planScreen.os;
+    set({
+      screen: { name: "measuring", os, planScreen, kind, revision, progress: null, issue: null },
+      overlay: null,
+      toasts: [],
+    });
+    try {
+      const measurement = await commands.measure("before", revision);
+      if (measurement.status === "disturbed") {
+        set({
+          screen: {
+            name: "measuring",
+            os,
+            planScreen,
+            kind,
+            revision,
+            progress: null,
+            issue: {
+              kind: "disturbed",
+              discarded: measurement.conditions.samples_discarded,
+              total: measurement.conditions.samples_total,
+            },
+          },
+        });
+        return;
+      }
+      if (measurement.status === "skipped") {
+        set({
+          screen: { name: "measuring", os, planScreen, kind, revision, progress: null, issue: { kind: "cancelled" } },
+        });
+        return;
+      }
+      await executeApply(planScreen, kind, revision, true);
+    } catch (error) {
+      const issue: MeasureIssue = isCancelled(error)
+        ? { kind: "cancelled" }
+        : { kind: "failed", error: asCommandError(error) };
+      if (issue.kind === "failed") console.error("before measurement failed", issue.error);
+      set({
+        screen: { name: "measuring", os, planScreen, kind, revision, progress: null, issue },
+      });
+    }
   };
 
   /** Everything an undo can change on screen is read again from the engine. */
@@ -548,18 +661,8 @@ export const useFlow = create<Flow>((set, get) => {
       try {
         const scan = await commands.scan();
         set({ lastScan: scan });
-        let before: Measurement_Serialize | null = null;
-        // Plan 11 §3: with the measurement switched off, the plan shows at once.
-        if (get().prefs.measure) {
-          set({ screen: { name: "measuring", os, scan, progress: null } });
-          try {
-            before = await commands.measure("before");
-          } catch (error) {
-            if (!isCancelled(error)) throw error;
-          }
-        }
         const [plans, warnings] = await Promise.all([commands.buildPlans(), commands.planWarnings()]);
-        set({ screen: { name: "plan_ready", os, scan, before, plans, warnings, view: get().prefs.first_plan, saving: false, stale: false, error: null } });
+        set({ screen: { name: "plan_ready", os, scan, plans, warnings, view: get().prefs.first_plan, saving: false, stale: false, error: null } });
       } catch (error) {
         fail(error);
       }
@@ -569,7 +672,50 @@ export const useFlow = create<Flow>((set, get) => {
       try {
         await commands.cancelMeasure();
       } catch (error) {
-        fail(error);
+        const screen = get().screen;
+        if (screen.name === "measuring") {
+          set({ screen: { ...screen, progress: null, issue: { kind: "failed", error: asCommandError(error) } } });
+        } else if (screen.name === "after") {
+          set({ screen: { ...screen, progress: null, issue: { kind: "failed", error: asCommandError(error) } } });
+        } else {
+          fail(error);
+        }
+      }
+    },
+
+    retryBeforeMeasurement: async () => {
+      const screen = get().screen;
+      if (screen.name !== "measuring" || screen.issue === null) return;
+      await runBeforeMeasurement(screen.planScreen, screen.kind, screen.revision);
+    },
+
+    applyWithoutMeasurement: async () => {
+      const screen = get().screen;
+      if (screen.name !== "measuring" || screen.issue === null) return;
+      await executeApply(screen.planScreen, screen.kind, screen.revision, false);
+    },
+
+    backToPlanFromMeasurement: () => {
+      const screen = get().screen;
+      if (screen.name !== "measuring" || screen.issue === null) return;
+      set({ screen: screen.planScreen, overlay: null });
+    },
+
+    retryAfterMeasurement: async () => {
+      const screen = get().screen;
+      if (screen.name !== "after" || screen.issue === null) return;
+      await runAfterMeasurement(screen.os, screen.run);
+    },
+
+    openAfterReport: async () => {
+      const screen = get().screen;
+      if (screen.name !== "after" || screen.issue === null) return;
+      try {
+        const report = await commands.report(screen.run.id);
+        if (report) set({ screen: { name: "report", os: screen.os, report } });
+        else set({ screen: fromStartup(await commands.startupCheck()) });
+      } catch (error) {
+        set({ screen: { ...screen, issue: { kind: "failed", error: asCommandError(error) } } });
       }
     },
 
@@ -609,24 +755,10 @@ export const useFlow = create<Flow>((set, get) => {
       if (plan.summary.changes === 0) return;
       if (kind === "all_in" && screen.plans.all_in_adds_nothing) return;
       if (expectedRevision !== undefined && plan.revision !== expectedRevision) return;
-      const os = screen.os;
-      const snapshot = screen;
-      set({ screen: { name: "applying", os, kind, run: null, statuses: {}, stopping: false }, overlay: null, toasts: [] });
-      try {
-        const run = await commands.apply(kind, [], plan.revision);
-        await finishRun(os, run);
-      } catch (error) {
-        const commandError = asCommandError(error);
-        if (commandError.kind === "apply" && commandError.error.error === "plan_changed") {
-          set({ screen: { ...snapshot, saving: true, stale: true, error: commandError }, overlay: null });
-          try {
-            await rebuildPlans(commandError);
-          } catch (refreshError) {
-            markPlanStale(asCommandError(refreshError));
-          }
-          return;
-        }
-        fail(commandError);
+      if (get().prefs.measure) {
+        await runBeforeMeasurement(screen, kind, plan.revision);
+      } else {
+        await executeApply(screen, kind, plan.revision, false);
       }
     },
 
@@ -851,7 +983,9 @@ export const useFlow = create<Flow>((set, get) => {
 
     onMeasureProgress: (progress) => {
       const screen = get().screen;
-      if (screen.name === "measuring" || screen.name === "after") set({ screen: { ...screen, progress } });
+      if ((screen.name === "measuring" || screen.name === "after") && screen.issue === null) {
+        set({ screen: { ...screen, progress } });
+      }
     },
 
     setCloseRequested: (requested) => set({ closeRequested: requested }),

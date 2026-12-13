@@ -1,8 +1,8 @@
-import type { AccountStatus_Serialize, ItemStatus, MeasureProgress, Plan_Serialize, RunReport_Serialize, Run_Serialize, ScanResult_Serialize } from "../shared/bindings";
+import type { AccountStatus_Serialize, ItemStatus, MeasureProgress, Owned, Plan_Serialize, RunReport_Serialize, Run_Serialize, ScanResult_Serialize } from "../shared/bindings";
 import { duration, planName } from "../shared/format";
 import { en } from "../shared/i18n/en";
 import type { DialModel, Seg } from "../shared/ui/Dial";
-import { bucketOf } from "../screens/report/status";
+import { bucketOf, reportSummary } from "../screens/report/status";
 import { planOutcome } from "../screens/plans/planText";
 import type { HistoryState, Page, Screen } from "./store";
 
@@ -12,13 +12,11 @@ export const SCAN_STEPS = Object.keys(en.scan.steps) as (keyof typeof en.scan.st
 const repeat = (seg: Seg, n: number): Seg[] => Array.from({ length: Math.max(0, n) }, () => seg);
 const label = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ");
 
-/** One segment per change; what is switched off is dark (07b §10.2). */
+/** One segment per setting (tweak); what is switched off is dark (task 10). */
 export function planSegs(plan: Plan_Serialize): Seg[] {
-  return plan.items.flatMap((item) => {
-    const color: Seg = item.costs.includes("irreversible") || item.costs.includes("security") ? "red" : "ember";
-    const total = Math.max(1, item.changes.length);
-    const lit = item.selected ? Math.max(1, item.changes.filter((c) => c.selected).length) : 0;
-    return [...repeat(color, lit), ...repeat("dim", total - lit)];
+  return plan.items.map((item) => {
+    if (!item.selected) return "dim";
+    return item.costs.includes("irreversible") || item.costs.includes("security") ? "red" : "ember";
   });
 }
 
@@ -43,9 +41,9 @@ export function statusSeg(status: ItemStatus): Seg {
   }
 }
 
-/** How a change shows once the run is over: what was undone is dark again. */
-export function reportSeg(run: Run_Serialize, item: Run_Serialize["items"][number]): Seg {
-  switch (bucketOf(run, item)) {
+/** How a setting shows once the run is over: undone and superseded are dark again. */
+export function reportSeg(run: Run_Serialize, item: Run_Serialize["items"][number], owned?: Owned): Seg {
+  switch (bucketOf(run, item, owned)) {
     case "applied":
       return "ok";
     case "problems":
@@ -57,37 +55,81 @@ export function reportSeg(run: Run_Serialize, item: Run_Serialize["items"][numbe
   }
 }
 
-function runDial(run: Run_Serialize, statuses?: Record<string, ItemStatus>): DialModel {
+function runDial(run: Run_Serialize, statuses?: Record<string, ItemStatus>, live = false): DialModel {
   const status = (tweak: string, own: ItemStatus) => statuses?.[tweak] ?? own;
   const verified = run.items.filter((i) => status(i.tweak, i.status) === "applied").length;
   const unit = en.applying.verifiedOf(run.items.length);
+  const done = run.items.filter((i) => {
+    const s = status(i.tweak, i.status);
+    return s !== "pending" && s !== "writing";
+  }).length;
   return {
     layout: "side",
     tone: "ember",
     segs: run.items.map((i) => statusSeg(status(i.tweak, i.status))),
     center: { kind: "count", value: String(verified), unit },
     label: label(String(verified), unit),
+    progress: live ? { now: done, max: Math.max(1, run.items.length), text: label(String(verified), unit) } : undefined,
   };
 }
 
 function reportDial(report: RunReport_Serialize): DialModel {
   const run = report.run;
-  const segs = run.items.map((i) => reportSeg(run, i));
-  const inPlace = segs.filter((s) => s === "ok").length;
-  const unit = en.report.inPlaceOf(run.items.length);
-  return { layout: "side", tone: "ember", segs, center: { kind: "count", value: String(inPlace), unit }, label: label(String(inPlace), unit) };
+  const sum = reportSummary(report);
+  const segs = run.items.map((i) => reportSeg(run, i, report.owned));
+  const unit = sum.hasPostRunChanges ? en.report.trackedOf(sum.total) : en.report.verifiedOf(sum.total);
+  const tone: DialModel["tone"] =
+    sum.problems > 0 && sum.tracked === 0
+      ? "red"
+      : sum.tracked === 0 && sum.problems === 0 && sum.waiting === 0
+        ? "dark"
+        : "ember";
+  return {
+    layout: "side",
+    tone,
+    segs,
+    center: { kind: "count", value: String(sum.tracked), unit },
+    label: label(String(sum.tracked), unit),
+  };
 }
 
 /** The countdown of a measurement: the outer marks go out one by one, nothing else moves. */
 function countdownDial(title: string, progress: MeasureProgress | null, fallback: number | null, span: number): DialModel {
   const remaining = progress?.remaining_s ?? fallback;
   const lit = remaining === null ? 0 : Math.max(0, Math.min(60, Math.round((remaining / span) * 60)));
+  const elapsed = remaining === null ? 0 : Math.max(0, Math.min(span, span - remaining));
   const base = { layout: "center", tone: "quiet", ticks: { total: 60, lit } } as const;
-  if (progress?.step === "finishing") return { ...base, center: { kind: "count", label: title, value: en.measure.finishing, long: true }, label: label(title, en.measure.finishing) };
-  if (remaining === null) return { ...base, center: { kind: "count", label: title, value: en.common.dash, long: true }, label: title };
-  if (remaining >= 60) return { ...base, center: { kind: "count", label: title, value: duration(remaining), long: true }, label: label(title, duration(remaining)) };
+  if (progress?.step === "finishing") {
+    return {
+      ...base,
+      center: { kind: "count", label: title, value: en.measure.finishing, long: true },
+      label: label(title, en.measure.finishing),
+      progress: { now: span, max: span, text: en.measure.finishing },
+    };
+  }
+  if (remaining === null) {
+    return {
+      ...base,
+      center: { kind: "count", label: title, value: en.common.dash, long: true },
+      label: title,
+      progress: { now: 0, max: span, text: title },
+    };
+  }
+  if (remaining >= 60) {
+    return {
+      ...base,
+      center: { kind: "count", label: title, value: duration(remaining), long: true },
+      label: label(title, duration(remaining)),
+      progress: { now: elapsed, max: span, text: label(duration(remaining)) },
+    };
+  }
   const unit = en.measure.seconds(remaining);
-  return { ...base, center: { kind: "count", label: title, value: String(remaining), unit }, label: label(title, String(remaining), unit) };
+  return {
+    ...base,
+    center: { kind: "count", label: title, value: String(remaining), unit },
+    label: label(title, String(remaining), unit),
+    progress: { now: elapsed, max: span, text: label(String(remaining), unit) },
+  };
 }
 
 const QUIET: DialModel = { layout: "side", tone: "dark", center: { kind: "empty" }, label: en.app.name };
@@ -146,7 +188,7 @@ function accountDial(account: AccountStatus_Serialize): DialModel {
   }
 }
 
-function screenDial(screen: Screen, scanThisPc: () => void, measure: boolean): DialModel {
+function screenDial(screen: Screen, scanThisPc: () => void): DialModel {
   switch (screen.name) {
     case "booting":
       return { layout: "center", tone: "dark", center: { kind: "empty" }, label: en.app.name };
@@ -157,39 +199,79 @@ function screenDial(screen: Screen, scanThisPc: () => void, measure: boolean): D
     case "recovered":
       return { layout: "alert", tone: "ember", full: "ember", center: { kind: "message", icon: "mark", title: en.recovered.eyebrow }, label: en.recovered.eyebrow };
     case "idle":
-      return { layout: "center", tone: "ember", full: "ember", center: { kind: "action", title: en.idle.cta, meta: measure ? en.idle.meta : en.idle.metaQuick, run: scanThisPc }, label: en.idle.cta };
+      return { layout: "center", tone: "ember", full: "ember", center: { kind: "action", title: en.idle.cta, meta: en.idle.meta, run: scanThisPc }, label: en.idle.cta };
     case "scanning": {
       const total = screen.progress?.total ?? SCAN_STEPS.length;
       const done = screen.progress?.completed ?? 0;
       const segs = Array.from({ length: total }, (_, i): Seg => (i < done ? "ember" : i === done ? "hot" : "dim"));
-      return { layout: "side", tone: "ember", segs, center: { kind: "count", value: String(done), unit: en.scan.read(total) }, label: label(String(done), en.scan.read(total)) };
+      const unit = en.scan.read(total);
+      return {
+        layout: "side",
+        tone: "ember",
+        segs,
+        center: { kind: "count", value: String(done), unit },
+        label: label(String(done), unit),
+        progress: { now: done, max: total, text: label(String(done), unit) },
+      };
     }
-    case "measuring":
+    case "measuring": {
+      if (screen.issue) {
+        const failed = screen.issue.kind === "failed";
+        const title =
+          screen.issue.kind === "cancelled"
+            ? en.measure.cancelledTitle
+            : screen.issue.kind === "disturbed"
+              ? en.measure.disturbedTitle
+              : en.measure.failedTitle;
+        return {
+          layout: "alert",
+          tone: failed ? "red" : "dark",
+          full: failed ? "red" : undefined,
+          center: { kind: "message", icon: failed ? "stop" : "mark", title },
+          label: title,
+        };
+      }
       return countdownDial(en.measure.title, screen.progress, 30, 30);
+    }
     case "plan_ready": {
       const plan = screen.view === "optimized" ? screen.plans.optimized : screen.plans.all_in;
       const outcome = planOutcome(plan, screen.view, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
-      const changes = plan.summary.changes;
-      const unit = outcome.kind === "none_selected" ? en.plans.selectedChanges(changes) : en.plans.changes(changes);
+      const settings = plan.summary.count;
+      const unit = outcome.kind === "none_selected" ? en.plans.selectedSettings(settings) : en.plans.settings(settings);
       const dialLabel = outcome.empty
         ? label(planName(screen.view), outcome.ctaLabel)
-        : label(planName(screen.view), String(changes), unit);
+        : label(planName(screen.view), String(settings), unit);
       return {
         layout: "side",
         tone: outcome.empty ? "dark" : "ember",
         segs: planSegs(plan),
-        center: { kind: "count", value: String(changes), unit },
+        center: { kind: "count", value: String(settings), unit },
         label: dialLabel,
       };
     }
     case "applying":
       if (!screen.run) {
-        return { layout: "side", tone: "ember", center: { kind: "count", value: "0", unit: en.applying.verified }, label: en.applying.title(planName(screen.kind)) };
+        return {
+          layout: "side",
+          tone: "ember",
+          center: { kind: "count", value: "0", unit: en.applying.verified },
+          label: en.applying.title(planName(screen.kind)),
+          progress: { now: 0, max: 1, text: en.applying.starting },
+        };
       }
-      return runDial(screen.run, screen.statuses);
+      return runDial(screen.run, screen.statuses, true);
     case "waiting":
-      return runDial(screen.run);
+      return runDial(screen.run, undefined, false);
     case "after": {
+      if (screen.issue) {
+        return {
+          layout: "alert",
+          tone: "ember",
+          full: "ember",
+          center: { kind: "message", icon: "mark", title: en.after.failedTitle },
+          label: en.after.failedTitle,
+        };
+      }
       const progress = screen.progress;
       const settling = progress === null || progress.step === "settling";
       const afterRestart = screen.run.confirmed_at !== null;
@@ -212,8 +294,6 @@ export function dialOf(
     history: HistoryState;
     lastScan: ScanResult_Serialize | null;
     account: AccountStatus_Serialize;
-    /** Whether a scan also measures (plan 11 §3); the start screen says how long it takes. */
-    measure: boolean;
   },
   scanThisPc: () => void,
 ): DialModel {
@@ -221,5 +301,5 @@ export function dialOf(
   if (state.page === "history") return historyDial(state.history);
   if (state.page === "pc") return pcDial(state.lastScan);
   if (state.page === "settings") return offDial("dark", en.settings.title);
-  return screenDial(state.screen, scanThisPc, state.measure);
+  return screenDial(state.screen, scanThisPc);
 }

@@ -56,7 +56,7 @@ export function skipCounts(plan: Plan_Serialize, manualChecks: number): PlanSkip
     requiresMissing,
     replaced,
     offered: plan.items.length,
-    selectedChanges: plan.summary.changes,
+    selectedChanges: plan.summary.count,
     manualChecks,
   };
 }
@@ -166,7 +166,12 @@ export function planOutcome(
   };
 }
 
-/** Selected changes, startup apps counted one by one (04 §9). */
+/** Selected settings (one per tweak). */
+export function settingCount(items: PlanItem_Serialize[]): number {
+  return items.filter((i) => i.selected).length;
+}
+
+/** Selected concrete targets (startup apps or multi-op entries counted one by one). */
 export function changeCount(items: PlanItem_Serialize[]): number {
   return items.filter((i) => i.selected).reduce((n, i) => n + Math.max(1, i.changes.filter((c) => c.selected).length), 0);
 }
@@ -195,7 +200,7 @@ export function costTag(costs: Cost[], reboot: Reboot): string {
   return [cost ? en.costs[cost] : null, when].filter(Boolean).join(" · ");
 }
 
-/** The three facts under the dial: how it finishes, what can be undone, and the strongest cost (07b §10.2). */
+/** Facts under the dial: affected targets (if different), how it finishes, undoability, and strongest cost. */
 export function planFacts(plan: Plan_Serialize): Fact[] {
   const selected = plan.items.filter((i) => i.selected);
   if (selected.length === 0) return [];
@@ -211,7 +216,9 @@ export function planFacts(plan: Plan_Serialize): Fact[] {
         : has("stability")
           ? { text: en.costs.stability, color: "ember" }
           : null;
+  const targets = plan.summary.changes !== plan.summary.count ? [{ text: en.plans.targetsCount(plan.summary.changes) }] : [];
   return [
+    ...targets,
     { text: reboot === "required" ? en.plans.restartOnce : reboot === "sign_out" ? en.plans.signOutOnce : en.plans.noRestart },
     irreversible > 0 ? { text: en.plans.cannotUndoCount(irreversible), color: "red" } : { text: en.plans.allUndoable },
     ...(cost ? [cost] : []),

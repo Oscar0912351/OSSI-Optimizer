@@ -1,0 +1,105 @@
+name: Windows checks
+
+# Reproducible verification from a clean checkout without local plan/ or design/
+# files or release signing keys.
+#
+# Manual gates NOT run here (and never marked passed by this workflow):
+#   - Isolated Windows 11 VM write / restart / undo / installer tests (OSSI_VM=1)
+#   - Real Central account / 2FA / network traffic checks
+#   - Authenticode code signing & GitHub release publishing
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Rust, bindings, frontend & UI tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies (locked)
+        run: npm ci
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Cargo check (workspace)
+        run: cargo check --workspace
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests (unit & safe integration, no VM writes)
+        run: cargo test --workspace
+
+      - name: Dependency audit (cargo-deny)
+        run: cargo deny check
+
+      - name: Verify generated IPC bindings are up to date
+        shell: pwsh
+        run: |
+          npm run bindings
+          git diff --exit-code src/shared/bindings.ts
+
+      - name: Validate pending release notes (changes/)
+        run: node -e "import('./scripts/changes.mjs').then((m) => m.readFragments())"
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Frontend production build & hygiene check
+        shell: pwsh
+        run: |
+          npm run build
+          if (Test-Path dist/tests) { throw "dist/ must not contain test harness files" }
+          if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__" -Quiet) {
+            throw "dist/ must not contain test harness globals"
+          }
+
+      - name: Playwright UI regression & contract suite
+        run: npm run test:ui
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: test-results/
+          if-no-files-found: ignore

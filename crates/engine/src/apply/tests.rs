@@ -1078,3 +1078,142 @@ fn apply_recovers_interrupted_run_even_when_plan_revision_mismatches() {
     assert_eq!(temp.store.runs().unwrap().len(), 1);
     assert!(points.begun.is_empty());
 }
+
+fn seed_synthetic_runs(store: &Store, catalog: &Catalog, count: usize) -> String {
+    let tweaks: Vec<&str> = ["test.a", "test.b"]
+        .into_iter()
+        .filter(|id| catalog.get(id).is_some())
+        .collect();
+    let base = OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000);
+    let mut last_id = String::new();
+    for idx in 0..count {
+        let id = format!("0194{:012x}", idx + 1);
+        let at = base + time::Duration::seconds(idx as i64 * 60);
+        let items = tweaks
+            .iter()
+            .map(|id| {
+                let target = Fake::target(&catalog.get(id).unwrap().ops[0]);
+                RunItem {
+                    tweak: (*id).to_owned(),
+                    phase: 1,
+                    status: ItemStatus::Applied,
+                    snapshot: Some(crate::run::Snapshot {
+                        taken_at: at,
+                        ops: vec![crate::run::OpSnapshot {
+                            op: 0,
+                            kind: "registry".into(),
+                            target,
+                            before: OpValue::Dword(0),
+                            written: OpValue::Dword(1),
+                            created: Vec::new(),
+                        }],
+                    }),
+                    error: None,
+                }
+            })
+            .collect();
+        let undo = if idx % 5 == 0 {
+            vec![UndoRecord {
+                at: at + time::Duration::seconds(30),
+                tweak: tweaks[0].to_owned(),
+                status: UndoStatus::Restored,
+                released: vec![0],
+                error: None,
+            }]
+        } else {
+            Vec::new()
+        };
+        let run = Run {
+            id: id.clone(),
+            schema: 1,
+            plan: PlanKind::Optimized,
+            scan_id: format!("scan-{idx}"),
+            catalog_version: catalog.version,
+            started_at: at,
+            finished_at: Some(at + time::Duration::seconds(2)),
+            state: RunState::Completed,
+            restore_point: Some(crate::run::RestorePoint {
+                outcome: RestoreOutcome::Created,
+                sequence: Some(idx as i64 + 1),
+                created_at: Some(at),
+                code: None,
+                duration_ms: Some(400),
+            }),
+            items,
+            measurements: Default::default(),
+            undo,
+            confirmed_at: Some(at + time::Duration::seconds(2)),
+            reopen: None,
+        };
+        store.save_run(&run).unwrap();
+        last_id = id;
+    }
+    last_id
+}
+
+#[test]
+fn history_and_report_stay_consistent_across_ten_synthetic_runs() {
+    let temp = temp_store();
+    let catalog = catalog();
+    let last_id = seed_synthetic_runs(&temp.store, &catalog, 10);
+    let hist = overview(&temp.store, &catalog).unwrap();
+    assert_eq!(hist.runs.len(), 10);
+    assert_eq!(hist.runs[0].id, last_id);
+    let rep = report(&temp.store, &catalog, &last_id).unwrap().unwrap();
+    assert_eq!(rep.run.id, last_id);
+    assert_eq!(rep.owned.undoable.len(), 2);
+}
+
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn benchmark_history_scale_10_100_1000() {
+    use std::time::Instant;
+
+    fn stats(mut samples: Vec<f64>) -> (f64, f64) {
+        samples.sort_by(f64::total_cmp);
+        let median = samples[samples.len() / 2];
+        let p95_idx = ((samples.len() as f64) * 0.95).ceil() as usize;
+        let p95 = samples[p95_idx.saturating_sub(1).min(samples.len() - 1)];
+        (median, p95)
+    }
+
+    let catalog = catalog();
+    for count in [10usize, 100, 1000] {
+        let temp = temp_store();
+        let last_id = seed_synthetic_runs(&temp.store, &catalog, count);
+
+        let mut disk_ms = Vec::new();
+        let mut owned_ms = Vec::new();
+        let mut overview_ms = Vec::new();
+        let mut report_ms = Vec::new();
+
+        for _ in 0..9 {
+            let t0 = Instant::now();
+            let runs = temp.store.runs().unwrap();
+            disk_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let t1 = Instant::now();
+            let own = owned(&runs, &catalog);
+            owned_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+            assert!(!own.is_empty());
+
+            let t2 = Instant::now();
+            let ov = overview(&temp.store, &catalog).unwrap();
+            overview_ms.push(t2.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(ov.runs.len(), count);
+
+            let t3 = Instant::now();
+            let rep = report(&temp.store, &catalog, &last_id).unwrap().unwrap();
+            report_ms.push(t3.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(rep.run.id, last_id);
+        }
+
+        let (d_med, d_p95) = stats(disk_ms);
+        let (o_med, o_p95) = stats(owned_ms);
+        let (ov_med, ov_p95) = stats(overview_ms);
+        let (r_med, r_p95) = stats(report_ms);
+        println!(
+            "runs={count:4} | store.runs med={d_med:6.2}ms p95={d_p95:6.2}ms | owned med={o_med:5.2}ms p95={o_p95:5.2}ms | overview med={ov_med:6.2}ms p95={ov_p95:6.2}ms | report med={r_med:6.2}ms p95={r_p95:6.2}ms"
+        );
+    }
+}

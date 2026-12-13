@@ -42,7 +42,6 @@ function listenAll(listeners: Promise<() => void>[]) {
 }
 
 /** 07 §4: nothing but the countdown changes while a measurement runs. */
-const STILL: Screen["name"][] = ["measuring", "after"];
 const KEYS: Record<string, Tab> = { "1": "optimize", "2": "history", "3": "pc", "4": "settings", ",": "settings" };
 /** A little longer than `--d-move`, so the glide always finishes. */
 const MOVE_MS = 460;
@@ -58,13 +57,12 @@ export function App() {
   const openTab = useFlow((s) => s.openTab);
   const account = useFlow((s) => s.account);
   const accountOpen = useFlow((s) => s.accountOpen);
-  const measure = useFlow((s) => s.prefs.measure);
   const busy = BUSY.includes(screen.name);
-  const still = STILL.includes(screen.name);
+  const still = (screen.name === "measuring" || screen.name === "after") && screen.issue === null;
   const page: Page = busy ? "optimize" : accountOpen ? "account" : tab;
   const dial = useMemo(
-    () => dialOf({ screen, page, history, lastScan, account, measure }, scanThisPc),
-    [screen, page, history, lastScan, account, measure],
+    () => dialOf({ screen, page, history, lastScan, account }, scanThisPc),
+    [screen, page, history, lastScan, account],
   );
 
   // The dial glides when it changes place, but follows a window resize at once.
@@ -157,7 +155,7 @@ function ScreenView({ screen }: { screen: Screen }) {
     case "scanning":
       return <Scanning progress={screen.progress} />;
     case "measuring":
-      return <Measuring />;
+      return <Measuring screen={screen} />;
     case "plan_ready":
       return <Plans screen={screen} />;
     case "applying":

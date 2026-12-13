@@ -12,6 +12,7 @@ use crate::profile::{Probe, UnknownReason};
 pub enum Verdict {
     Better,
     Worse,
+    Observed,
     NoDifference,
     Unavailable,
 }
@@ -107,13 +108,18 @@ fn idle_note(before: &Measurement, after: &Measurement) -> Option<Note> {
         .then_some(Note::ShortlyAfterStart)
 }
 
+fn is_neutral(id: MetricId) -> bool {
+    matches!(id, MetricId::Processes | MetricId::Services)
+}
+
 fn verdict(id: MetricId, before: &MetricValue, after: &MetricValue) -> Verdict {
     let change = after.median - before.median;
     let spread = (before.p75 - before.p25).max(after.p75 - after.p25);
     if change.abs() <= threshold(id) || change.abs() <= spread {
         Verdict::NoDifference
+    } else if is_neutral(id) {
+        Verdict::Observed
     } else if change < 0.0 {
-        // Every metric is better lower.
         Verdict::Better
     } else {
         Verdict::Worse
@@ -321,5 +327,46 @@ mod tests {
             (c.verdict, c.note),
             (Verdict::Unavailable, Some(Note::NotFullBoot))
         );
+    }
+
+    #[test]
+    fn processes_and_services_are_neutral_deltas_never_better_or_worse() {
+        let mut before = measurement(Phase::Before, flat(5.0));
+        let mut after = measurement(Phase::After, flat(5.0));
+        before.metrics.push(Metric {
+            id: MetricId::Processes,
+            value: flat(160.0),
+        });
+        after.metrics.push(Metric {
+            id: MetricId::Processes,
+            value: flat(130.0),
+        });
+        before.metrics.push(Metric {
+            id: MetricId::Services,
+            value: flat(90.0),
+        });
+        after.metrics.push(Metric {
+            id: MetricId::Services,
+            value: flat(96.0),
+        });
+
+        let results = compare(&before, &after);
+        let proc_cmp = results
+            .iter()
+            .find(|c| c.id == MetricId::Processes)
+            .unwrap();
+        let svc_cmp = results.iter().find(|c| c.id == MetricId::Services).unwrap();
+        assert_eq!(proc_cmp.verdict, Verdict::Observed);
+        assert_eq!(proc_cmp.change, Some(-30.0));
+        assert_eq!(svc_cmp.verdict, Verdict::Observed);
+        assert_eq!(svc_cmp.change, Some(6.0));
+
+        // Within threshold still reports NoDifference.
+        after.metrics[2].value = flat(150.0);
+        let small = compare(&before, &after)
+            .into_iter()
+            .find(|c| c.id == MetricId::Processes)
+            .unwrap();
+        assert_eq!(small.verdict, Verdict::NoDifference);
     }
 }

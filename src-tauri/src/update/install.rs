@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ossi_engine::reboot;
-use ossi_engine::run::RunState;
+use ossi_engine::run::{Run, RunState};
 use ossi_engine::store::{Store, StoreError};
 
 use super::UpdateError;
@@ -31,6 +30,16 @@ fn local(error: impl std::fmt::Display) -> UpdateError {
     }
 }
 
+fn check_runs_clear(runs: &[Run]) -> Result<(), UpdateError> {
+    let blocked = runs.iter().any(|run| {
+        run.state == RunState::Applying || run.items.iter().any(|item| item.status.is_pending())
+    });
+    if blocked {
+        return Err(UpdateError::RunWaiting);
+    }
+    Ok(())
+}
+
 /// Never in the middle of something (08 §7.2): no apply or undo holds the
 /// lock, no run was interrupted, and no run waits for a restart, a sign-out
 /// or Windows. The confirmation after a restart thus runs with the build
@@ -44,13 +53,8 @@ pub fn ensure_nothing_waits() -> Result<(), UpdateError> {
         error => local(error),
     })?;
     let runs = store.runs().map_err(local)?;
-    let interrupted = runs.iter().any(|run| run.state == RunState::Applying);
-    let waiting = reboot::waiting(&store).map_err(local)?.is_some();
     drop(lock);
-    if interrupted || waiting {
-        return Err(UpdateError::RunWaiting);
-    }
-    Ok(())
+    check_runs_clear(&runs)
 }
 
 fn ps_quote(value: &str) -> String {
@@ -260,5 +264,52 @@ mod tests {
             ["ossi-optimizer-update-30.download", "other.exe", "run-1-2"]
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn run_with(state: &str, status: &str) -> Run {
+        serde_json::from_value(serde_json::json!({
+            "id": "0194000000000001",
+            "schema": 1,
+            "plan": "optimized",
+            "scan_id": "scan-1",
+            "catalog_version": 1,
+            "started_at": "2026-01-15T10:00:00Z",
+            "finished_at": null,
+            "state": state,
+            "restore_point": null,
+            "items": [{
+                "tweak": "gaming.hags.on",
+                "phase": 1,
+                "status": status,
+                "snapshot": null,
+                "error": null
+            }],
+            "measurements": { "before": null, "after": null },
+            "undo": [],
+            "confirmed_at": null,
+            "reopen": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn completed_run_allows_update_install() {
+        let run = run_with("completed", "applied");
+        assert_eq!(check_runs_clear(&[run]), Ok(()));
+        assert_eq!(check_runs_clear(&[]), Ok(()));
+    }
+
+    #[test]
+    fn interrupted_or_waiting_runs_block_update_install() {
+        let interrupted = run_with("applying", "applied");
+        assert_eq!(
+            check_runs_clear(&[interrupted]),
+            Err(UpdateError::RunWaiting)
+        );
+
+        for pending in ["pending_reboot", "pending_sign_out", "in_progress"] {
+            let waiting = run_with("pending_reboot", pending);
+            assert_eq!(check_runs_clear(&[waiting]), Err(UpdateError::RunWaiting));
+        }
     }
 }

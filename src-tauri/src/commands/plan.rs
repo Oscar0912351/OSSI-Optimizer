@@ -34,6 +34,7 @@ pub async fn set_excluded(
     let result = blocking(app, move |_, state| {
         let store = Store::system()?;
         let preferences = apply::set_excluded(&store, &state.catalog, &ids, excluded)?;
+        state.set_before(None);
         Ok(preferences.excluded.into_iter().collect())
     })
     .await;

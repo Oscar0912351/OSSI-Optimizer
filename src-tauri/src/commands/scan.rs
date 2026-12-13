@@ -21,7 +21,6 @@ pub async fn scan(app: AppHandle) -> Result<ScanResult, CommandError> {
         .map_err(|error| CommandError::Scan { error })?;
         log::info!("scan: done in {} ms", result.duration_ms);
         state.set_scan(result.clone());
-        state.set_before(None);
         Ok(result)
     })
     .await;

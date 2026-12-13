@@ -112,6 +112,18 @@ export function clockTime(iso: string | null): string {
   return at && !Number.isNaN(at.getTime()) ? clock.format(at) : en.common.dash;
 }
 
+/** Human-readable age of a scan snapshot, e.g. `just now`, `12m ago`, `3h ago`. */
+export function snapshotAge(iso: string | null, now = Date.now()): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return "";
+  const mins = Math.max(0, Math.floor((now - at.getTime()) / 60_000));
+  if (mins < 1) return en.profile.justNow;
+  if (mins < 60) return en.profile.minutesAgo(mins);
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return en.profile.hoursAgo(hours);
+  return en.profile.daysAgo(Math.floor(hours / 24));
+}
+
 /** `3m 42s`, `9s` */
 export function duration(seconds: number): string {
   const m = Math.floor(seconds / 60);

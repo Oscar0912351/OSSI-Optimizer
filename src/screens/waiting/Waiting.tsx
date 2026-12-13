@@ -101,7 +101,7 @@ export function Waiting({ screen }: Props) {
       </Under>
       <Sheet
         title={title}
-        sub={en.waiting.summary(applied.length, screen.run.items.length)}
+        sub={en.waiting.summary(applied.length, pending.length, screen.run.items.length)}
         aside={
           <button className="ghost" onClick={() => void askUndo(screen.run.id)}>
             {en.waiting.undoRun}
