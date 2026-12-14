@@ -24,6 +24,28 @@ for (const width of [900, 1000, 1120]) {
   });
 }
 
+test("filtering release notes updates the dial and hides unrelated builds", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.goto(`${harness}?update=ready`);
+  await page.locator(".nav").getByText("Settings").click();
+  await page.getByRole("button", { name: "What's new" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("group", { name: "3 changes" })).toBeVisible();
+  await expect(dialog.getByRole("listitem")).toHaveCount(3);
+  await dialog.getByRole("radio", { name: /New/ }).click();
+  await expect(dialog.getByRole("group", { name: "1 change" })).toBeVisible();
+  await expect(dialog.getByRole("listitem")).toHaveText(["New feature."]);
+  await page.keyboard.press("ArrowRight");
+  await expect(dialog.getByRole("listitem")).toHaveText(["Improved experience."]);
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("radio", { name: /Improved/ })).toBeFocused();
+  await dialog.getByRole("radio", { name: /All/ }).click();
+  await expect(dialog.getByRole("listitem").first()).toHaveText("Example release note.");
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport();
+});
+
 test("no public manifest is neutral and a manual check refreshes it", async ({ page }) => {
   await page.goto(`${harness}?update=no_release`);
   await page.locator(".nav").getByText("Settings").click();

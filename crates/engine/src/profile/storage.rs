@@ -271,7 +271,7 @@ fn disks(system: &ProbeResult<Vec<u32>>) -> ProbeResult<Vec<DiskInfo>> {
     Ok(disks)
 }
 
-fn free_space(drive: &str) -> ProbeResult<(u64, u64)> {
+pub(crate) fn free_space(drive: &str) -> ProbeResult<(u64, u64)> {
     let root = crate::sys::wide(&format!(r"{drive}\"));
     let mut free = 0u64;
     let mut total = 0u64;

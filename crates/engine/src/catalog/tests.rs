@@ -129,6 +129,9 @@ fn the_embedded_catalogue_keeps_every_rule() {
         "background.search-indexing.off",
         "security.device-encryption.prevent",
         "storage.last-access.off",
+        // Plan 16 §8, B62.
+        "comfort.storage-sense.on",
+        "comfort.hibernation.off",
         "privacy.advertising-id.off",
         "privacy.diagnostic-data.required",
         "privacy.activity-history.off",
@@ -151,7 +154,7 @@ fn the_embedded_catalogue_keeps_every_rule() {
     ] {
         assert!(catalog.get(id).is_some(), "{id} is missing");
     }
-    assert_eq!(catalog.tweaks.len(), 60);
+    assert_eq!(catalog.tweaks.len(), 62);
     // B47: privacy is its own group, in its own area, and nothing else is.
     for tweak in &catalog.tweaks {
         assert_eq!(

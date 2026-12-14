@@ -1000,6 +1000,10 @@ pub fn report(store: &Store, catalog: &Catalog, id: &str) -> Result<Option<RunRe
 pub struct History {
     pub runs: Vec<RunSummary>,
     pub owned: BTreeMap<String, Owned>,
+    /// Cleanups and drive optimizations, newest first (16 F6). They have
+    /// no undo.
+    #[serde(default)]
+    pub cleanups: Vec<crate::cleanup::CleanupRecord>,
 }
 
 pub fn overview(store: &Store, catalog: &Catalog) -> Result<History, ApplyError> {
@@ -1007,9 +1011,12 @@ pub fn overview(store: &Store, catalog: &Catalog) -> Result<History, ApplyError>
     let owned = owned(&runs, catalog);
     let mut summaries: Vec<RunSummary> = runs.iter().map(Run::summary).collect();
     summaries.reverse();
+    let mut cleanups = store.cleanups()?;
+    cleanups.reverse();
     Ok(History {
         runs: summaries,
         owned,
+        cleanups,
     })
 }
 

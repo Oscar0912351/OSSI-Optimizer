@@ -21,6 +21,7 @@ type Props = {
 const TABS: { tab: Tab; label: string; title: string }[] = [
   { tab: "optimize", label: en.app.navOptimize, title: en.shortcuts.optimize },
   { tab: "startup", label: en.app.navStartup, title: en.shortcuts.startup },
+  { tab: "cleanup", label: en.app.navCleanup, title: en.shortcuts.cleanup },
   { tab: "history", label: en.app.navHistory, title: en.shortcuts.history },
   { tab: "pc", label: en.app.navPc, title: en.shortcuts.pc },
   { tab: "settings", label: en.app.navSettings, title: en.shortcuts.settings },

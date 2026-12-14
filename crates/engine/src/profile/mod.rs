@@ -12,7 +12,7 @@ mod os;
 mod power;
 mod probe;
 pub(crate) mod security;
-mod storage;
+pub(crate) mod storage;
 pub mod support;
 pub mod user;
 

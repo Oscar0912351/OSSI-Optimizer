@@ -4,12 +4,14 @@ import "../../src/shared/theme/base.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { CommandError, Measurement_Serialize, Phase, PlanKind, Run_Serialize } from "../../src/shared/bindings";
+import { emit } from "@tauri-apps/api/event";
+import type { CleanupRecord_Serialize, CommandError, Measurement_Serialize, Phase, PlanKind, Run_Serialize } from "../../src/shared/bindings";
 import { App } from "../../src/app/App";
 import { useFlow } from "../../src/app/store";
 import {
   ANON_SCAN,
   buildAutostartList,
+  buildCleanupScan,
   CATALOG_INFO,
   FOUR_OFFERED_ITEMS,
   OS_INFO,
@@ -101,6 +103,9 @@ const faults: Faults = {
 const autostartMode = params.get("autostart") ?? "stale";
 const autostart = buildAutostartList(autostartMode);
 let failAutostartSet = params.get("failAutostartSet") === "1";
+const cleanupMode = params.get("cleanup") ?? "ok";
+const cleanups: CleanupRecord_Serialize[] = [];
+let cleanupStopped = false;
 
 let scanCount = persisted?.scanCount ?? 0;
 let currentScanId = persisted?.currentScanId ?? SCAN_ID;
@@ -114,7 +119,15 @@ const issueReport = startMode === "history-issues" ? buildIssueHistoryReport() :
 let uiPrefs = { measure: params.get("measure") === "1", first_plan: "optimized" as PlanKind, welcomed: !params.has("welcome") };
 const release = { version: "0.1.1", build_id: 1765010000, changes: [{ kind: "fixed" as const, text: "Example release note." }] };
 const current = { version: "0.1.0", build_id: 1765000000, latest: null, pending: [], checked_at: 1765000100, error: null };
-const ready = { ...current, state: "ready" as const, latest: release, pending: [release] };
+const earlierRelease = {
+  version: release.version,
+  build_id: 1765009000,
+  changes: [
+    { kind: "new" as const, text: "New feature." },
+    { kind: "improved" as const, text: "Improved experience." },
+  ],
+};
+const ready = { ...current, state: "ready" as const, latest: release, pending: [release, earlierRelease] };
 
 function savePersisted() {
   if (!persistState) return;
@@ -391,11 +404,12 @@ mockIPC(
           return {
             runs: [buildRunSummary(issueReport.run)],
             owned: { [issueReport.run.id]: issueReport.owned },
+            cleanups,
           };
         }
         return lastRun
-          ? { runs: [buildRunSummary(lastRun)], owned: { [lastRun.id]: buildReport(lastRun).owned } }
-          : { runs: [], owned: {} };
+          ? { runs: [buildRunSummary(lastRun)], owned: { [lastRun.id]: buildReport(lastRun).owned }, cleanups }
+          : { runs: [], owned: {}, cleanups };
       case "autostart_list":
         if (autostartMode === "error") return commandError({ kind: "autostart", error: { error: "other_user" } });
         return structuredClone(autostart);
@@ -409,6 +423,33 @@ mockIPC(
         if (!found) return commandError({ kind: "autostart", error: { error: "not_found", id } });
         found.enabled = enabled;
         return enabled;
+      }
+      case "cleanup_scan":
+        if (cleanupMode === "error") return commandError({ kind: "cleanup", error: { error: "other_user" } });
+        return buildCleanupScan(cleanupMode);
+      case "cleanup_run": {
+        const { ids } = args as { ids: string[] };
+        if (cleanupMode === "busy") return commandError({ kind: "cleanup", error: { error: "store", store: { error: "busy" } } });
+        cleanupStopped = false;
+        const items: CleanupRecord_Serialize["items"] = [];
+        for (const [index, id] of ids.entries()) {
+          const outcome = cleanupStopped ? { outcome: "cancelled" as const } : id === "cache.shaders" && cleanupMode === "partly" ? { outcome: "failed" as const, message: "in use" } : { outcome: "done" as const };
+          await emit("cleanup://progress", { id, index, total: ids.length, outcome: null });
+          await new Promise((r) => setTimeout(r, Number(params.get("cleanupStepMs") ?? 50)));
+          await emit("cleanup://progress", { id, index, total: ids.length, outcome });
+          items.push({ id, estimate_bytes: outcome.outcome === "done" ? 1_000_000_000 : null, skipped_files: 0, outcome });
+        }
+        const record = { id: `000000000000000${cleanups.length + 1}`, schema: 1, drive: "C:", started_at: "2026-12-14T10:01:00Z", finished_at: "2026-12-14T10:02:00Z", free_before: 1_287_000_000_000, free_after: 1_290_865_000_000, items, optimize: null };
+        cleanups.unshift(record);
+        return record;
+      }
+      case "cancel_cleanup":
+        cleanupStopped = true;
+        return null;
+      case "cleanup_optimize": {
+        const record = { id: `000000000000000${cleanups.length + 1}`, schema: 1, drive: "C:", started_at: "2026-12-14T10:03:00Z", finished_at: "2026-12-14T10:04:00Z", free_before: 1_290_865_000_000, free_after: 1_290_865_000_000, items: [], optimize: { action: "retrim" as const, outcome: { outcome: "done" as const } } };
+        cleanups.unshift(record);
+        return record;
       }
       case "autostart_start_recording":
         autostart.record.recorder = "running";

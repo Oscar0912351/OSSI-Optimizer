@@ -1,11 +1,12 @@
-import type { History_Serialize, RunSummary_Serialize } from "../../shared/bindings";
-import { longDate, planName } from "../../shared/format";
+import type { CleanupRecord_Serialize, History_Serialize, RunSummary_Serialize } from "../../shared/bindings";
+import { appSize, longDate, planName } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
 import type { Seg } from "../../shared/ui/Dial";
 import { Chevron } from "../../shared/ui/icons";
-import { Dot, ErrorFlag, Facts, Loading, Sheet, Under, type Fact } from "../../shared/ui/parts";
+import { Dot, ErrorFlag, Facts, Group, Loading, Sheet, Under, type Fact } from "../../shared/ui/parts";
 import { useFlow } from "../../app/store";
 import { Report } from "../report/Report";
+import { freed } from "../cleanup/Cleanup";
 
 function needsAttention(run: RunSummary_Serialize): boolean {
   return run.state === "interrupted" || run.state === "pending_reboot" || run.failed > 0 || run.reverted > 0;
@@ -21,6 +22,33 @@ function stateColor(run: RunSummary_Serialize, history: History_Serialize): Seg 
   if (run.undone > 0 && !history.owned[run.id]) return "dim";
   if (run.state === "interrupted" || run.failed > 0 || run.reverted > 0) return "red";
   return run.state === "completed" ? "ok" : "wait";
+}
+
+/** A cleanup or drive optimization has no undo; its row says what it did (16 F6). */
+function CleanupRow({ record }: { record: CleanupRecord_Serialize }) {
+  const h = en.history;
+  const outcome = record.optimize
+    ? record.optimize.outcome.outcome
+    : record.items.some((i) => i.outcome.outcome === "failed")
+      ? "failed"
+      : record.items.some((i) => i.outcome.outcome === "cancelled")
+        ? "cancelled"
+        : "done";
+  const gained = freed(record);
+  const name = record.optimize
+    ? outcome === "done"
+      ? h.optimizeName(h.actions[record.optimize.action])
+      : h.optimizeFailed
+    : h.cleanupName;
+  return (
+    <li className="row">
+      <Dot color={outcome === "done" ? "ok" : outcome === "failed" ? "red" : "dim"} />
+      <span className="t">{name}</span>
+      <span className="tag num">{record.optimize ? h.noUndo : h.cleanupTag(record.items.length, gained !== null && gained > 0 ? appSize(gained) : null)}</span>
+      <span className="end st">{h.cleanupStates[outcome]}</span>
+      <span className="b num">{longDate(record.started_at)}</span>
+    </li>
+  );
 }
 
 /** 07 §5.8, 07b D13: every run, newest first. The dial shows what Undo all can restore. */
@@ -77,7 +105,7 @@ export function History() {
     );
   }
 
-  if (data.runs.length === 0) {
+  if (data.runs.length === 0 && data.cleanups.length === 0) {
     return (
       <Under main>
         <button className="btn glass" onClick={() => void openTab("optimize")}>
@@ -131,6 +159,16 @@ export function History() {
               </li>
             ))}
           </ul>
+          {data.cleanups.length > 0 && (
+            <>
+              <Group title={en.history.cleanups} note={data.cleanups.length} />
+              <ul>
+                {data.cleanups.map((record) => (
+                  <CleanupRow key={record.id} record={record} />
+                ))}
+              </ul>
+            </>
+          )}
         </div>
         <div className="sf">{en.history.stored}</div>
       </Sheet>

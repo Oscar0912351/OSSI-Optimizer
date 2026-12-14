@@ -5,12 +5,13 @@
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands::{
-    account, app, apply, autostart, external, measure, plan, reboot, scan, settings, startup,
-    update,
+    account, app, apply, autostart, cleanup, external, measure, plan, reboot, scan, settings,
+    startup, update,
 };
 use crate::events::{
-    AccountChangedEvent, ApplyProgressEvent, ApplyStartedEvent, CloseRequestedEvent,
-    MeasureProgressEvent, ResumeEvent, ScanProgressEvent, UpdateProgressEvent, UpdateStatusEvent,
+    AccountChangedEvent, ApplyProgressEvent, ApplyStartedEvent, CleanupProgressEvent,
+    CloseRequestedEvent, MeasureProgressEvent, ResumeEvent, ScanProgressEvent, UpdateProgressEvent,
+    UpdateStatusEvent,
 };
 
 pub fn builder() -> Builder<tauri::Wry> {
@@ -38,6 +39,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             autostart::autostart_list,
             autostart::autostart_set,
             autostart::autostart_start_recording,
+            cleanup::cleanup_scan,
+            cleanup::cleanup_run,
+            cleanup::cancel_cleanup,
+            cleanup::cleanup_optimize,
             reboot::restart_now,
             reboot::set_reopen_after_restart,
             reboot::confirm_run,
@@ -69,6 +74,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             MeasureProgressEvent,
             ApplyStartedEvent,
             ApplyProgressEvent,
+            CleanupProgressEvent,
             ResumeEvent,
             CloseRequestedEvent,
             AccountChangedEvent,

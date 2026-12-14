@@ -4,6 +4,10 @@ import {
   type AccountNotice,
   type AccountStatus_Serialize,
   type AutostartList_Serialize,
+  type CleanupOutcome,
+  type CleanupProgress,
+  type CleanupRecord_Serialize,
+  type CleanupScan_Serialize,
   type ApplyProgress,
   type CommandError,
   type External,
@@ -88,7 +92,7 @@ export type Screen =
   | { name: "report"; os: OsInfo; report: RunReport_Serialize }
   | { name: "failed"; os: OsInfo | null; error: CommandError };
 
-export type Tab = "optimize" | "startup" | "history" | "pc" | "settings";
+export type Tab = "optimize" | "startup" | "cleanup" | "history" | "pc" | "settings";
 /** What the stage shows: a tab, or the sign-in screen over it (plan 11 §1). */
 export type Page = Tab | "account";
 
@@ -114,9 +118,23 @@ export interface AutostartState {
   starting: boolean;
 }
 
+/** The Cleanup tab (plan 16). */
+export interface CleanupState {
+  data: CleanupScan_Serialize | null;
+  error: CommandError | null;
+  loading: boolean;
+  /** Category ids; what the user chose last time, or what costs nothing. */
+  selected: string[];
+  /** A cleanup or drive optimization runs. */
+  running: { mode: "clean"; ids: string[]; current: number; outcomes: Record<string, CleanupOutcome>; stopping: boolean } | { mode: "optimize" } | null;
+  /** What the last cleanup did, shown until Done. */
+  result: CleanupRecord_Serialize | null;
+}
+
 /** Dialogs over the screen; Esc closes the ones that may close (07 §6). */
 export type Overlay =
   | { name: "confirm_all_in" }
+  | { name: "confirm_cleanup" }
   | { name: "confirm_undo"; run: string | null; undoable: string[]; irreversible: number }
   | { name: "undoing" }
   | { name: "undo_result"; result: UndoReport_Serialize; run: string | null; single: string | null }
@@ -135,6 +153,7 @@ interface Flow {
   tab: Tab;
   history: HistoryState;
   autostart: AutostartState;
+  cleanup: CleanupState;
   /** The newest scan of this session, for the This PC page (07b §10). */
   lastScan: ScanResult_Serialize | null;
   /** What the UI shows about each tweak, from the engine's catalogue. */
@@ -225,6 +244,15 @@ interface Flow {
   loadAutostart: () => Promise<void>;
   setAutostart: (id: string, enabled: boolean) => Promise<void>;
   startRecording: () => Promise<void>;
+  loadCleanup: () => Promise<void>;
+  toggleCleanup: (id: string, on: boolean) => void;
+  /** Asks first when the selection has a cost. */
+  askCleanup: () => void;
+  runCleanup: () => Promise<void>;
+  stopCleanup: () => Promise<void>;
+  optimizeDrive: () => Promise<void>;
+  onCleanupProgress: (progress: CleanupProgress) => void;
+  closeCleanupResult: () => Promise<void>;
   openHistoryRun: (id: string) => Promise<void>;
   closeHistoryRun: () => void;
   askUndo: (run: string | null) => Promise<void>;
@@ -458,6 +486,7 @@ export const useFlow = create<Flow>((set, get) => {
     tab: "optimize",
     history: { data: null, error: null, open: null },
     autostart: { data: null, error: null, loading: false, pending: [], starting: false },
+    cleanup: { data: null, error: null, loading: false, selected: [], running: null, result: null },
     lastScan: null,
     catalog: {},
     overlay: null,
@@ -907,6 +936,7 @@ export const useFlow = create<Flow>((set, get) => {
       set({ tab, overlay: null, accountOpen: false });
       if (tab === "settings") await get().loadExcluded();
       if (tab === "startup") await get().loadAutostart();
+      if (tab === "cleanup" && !get().cleanup.data && !get().cleanup.running) await get().loadCleanup();
       if (tab === "history") {
         set({ history: { ...get().history, open: null } });
         await get().loadHistory();
@@ -963,6 +993,91 @@ export const useFlow = create<Flow>((set, get) => {
         set({ autostart: { ...get().autostart, starting: false } });
         get().pushFailure(en.startup.record.startFailed);
       }
+    },
+
+    loadCleanup: async () => {
+      if (get().cleanup.loading) return;
+      set({ cleanup: { ...get().cleanup, loading: true, error: null } });
+      try {
+        const data = await commands.cleanupScan();
+        const remembered = readCleanupChoice();
+        const offered = new Set(data.items.map((i) => i.id));
+        const selected = remembered ? remembered.filter((id) => offered.has(id)) : data.items.filter((i) => i.preselected).map((i) => i.id);
+        set({ cleanup: { ...get().cleanup, data, selected, loading: false } });
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("cleanup could not be measured", commandError);
+        set({ cleanup: { ...get().cleanup, error: commandError, loading: false } });
+      }
+    },
+
+    toggleCleanup: (id, on) => {
+      const state = get().cleanup;
+      if (state.running) return;
+      const selected = on ? [...new Set([...state.selected, id])] : state.selected.filter((s) => s !== id);
+      saveCleanupChoice(selected);
+      set({ cleanup: { ...state, selected } });
+    },
+
+    askCleanup: () => {
+      const state = get().cleanup;
+      const costly = state.data?.items.some((i) => i.cost !== null && state.selected.includes(i.id));
+      if (costly) set({ overlay: { name: "confirm_cleanup" } });
+      else void get().runCleanup();
+    },
+
+    runCleanup: async () => {
+      const state = get().cleanup;
+      if (state.running || !state.data) return;
+      // What Windows found nothing in is not run.
+      const ids = state.data.items.filter((i) => i.bytes !== 0 && state.selected.includes(i.id)).map((i) => i.id);
+      if (ids.length === 0) return;
+      set({ overlay: null, cleanup: { ...state, running: { mode: "clean", ids, current: 0, outcomes: {}, stopping: false }, result: null, error: null } });
+      try {
+        const result = await commands.cleanupRun(ids);
+        set({ cleanup: { ...get().cleanup, running: null, result } });
+      } catch (error) {
+        console.error("cleanup failed", asCommandError(error));
+        set({ cleanup: { ...get().cleanup, running: null, error: asCommandError(error) } });
+        get().pushFailure(en.cleanup.failed);
+      }
+    },
+
+    stopCleanup: async () => {
+      const running = get().cleanup.running;
+      if (running?.mode !== "clean" || running.stopping) return;
+      set({ cleanup: { ...get().cleanup, running: { ...running, stopping: true } } });
+      try {
+        await commands.cancelCleanup();
+      } catch (error) {
+        console.error("cleanup could not be stopped", asCommandError(error));
+      }
+    },
+
+    optimizeDrive: async () => {
+      const state = get().cleanup;
+      if (state.running) return;
+      set({ cleanup: { ...state, running: { mode: "optimize" }, result: null, error: null } });
+      try {
+        const result = await commands.cleanupOptimize();
+        set({ cleanup: { ...get().cleanup, running: null, result } });
+      } catch (error) {
+        console.error("the drive could not be optimized", asCommandError(error));
+        set({ cleanup: { ...get().cleanup, running: null, error: asCommandError(error) } });
+        get().pushFailure(en.cleanup.drive.failed);
+      }
+    },
+
+    onCleanupProgress: (progress) => {
+      const running = get().cleanup.running;
+      if (running?.mode !== "clean") return;
+      const outcomes = progress.outcome ? { ...running.outcomes, [progress.id]: progress.outcome } : running.outcomes;
+      set({ cleanup: { ...get().cleanup, running: { ...running, current: progress.index, outcomes } } });
+    },
+
+    closeCleanupResult: async () => {
+      set({ cleanup: { ...get().cleanup, result: null } });
+      await get().loadCleanup();
     },
 
     loadHistory: async () => {
@@ -1085,3 +1200,24 @@ export const useFlow = create<Flow>((set, get) => {
     setCloseRequested: (requested) => set({ closeRequested: requested }),
   };
 });
+
+const CLEANUP_CHOICE = "ossi.cleanup.selected";
+
+/** The categories chosen last time on this PC (16 §9), or null the first time. */
+function readCleanupChoice(): string[] | null {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(CLEANUP_CHOICE) ?? "null");
+    return Array.isArray(stored) && stored.every((id) => typeof id === "string") ? stored : null;
+  } catch (error) {
+    console.warn("the cleanup choice could not be read", error);
+    return null;
+  }
+}
+
+function saveCleanupChoice(ids: string[]) {
+  try {
+    window.localStorage.setItem(CLEANUP_CHOICE, JSON.stringify(ids));
+  } catch (error) {
+    console.warn("the cleanup choice could not be saved", error);
+  }
+}

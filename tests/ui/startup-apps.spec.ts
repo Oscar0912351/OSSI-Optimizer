@@ -80,13 +80,15 @@ test("no startup apps and a failed read are calm states", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
-test("Ctrl+1 to 5 follow the tab order", async ({ page }) => {
+test("Ctrl+1 to 6 follow the tab order", async ({ page }) => {
   await page.goto("/tests/ui/harness.html");
   await page.keyboard.press("Control+2");
   await expect(page.getByRole("heading", { name: "Startup apps" })).toBeVisible();
   await page.keyboard.press("Control+3");
+  await expect(page.getByRole("button", { name: "Cleanup", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("Control+4");
   await expect(page.getByRole("button", { name: "History" })).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press("Control+5");
+  await page.keyboard.press("Control+6");
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
 });
 

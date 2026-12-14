@@ -11,6 +11,7 @@ use log::{Level, Log, Metadata, Record};
 use ossi_engine::apply;
 use ossi_engine::autostart;
 use ossi_engine::catalog::Catalog;
+use ossi_engine::cleanup;
 use ossi_engine::measure::{self, Cancel, Comparison, Measurement, Phase};
 use ossi_engine::ops::{SystemOps, SystemReader, WindowsRestorePoints};
 use ossi_engine::planner::{self, PlanKind, Preferences};
@@ -152,6 +153,22 @@ enum Command {
         /// Start the Diagnostic Policy Service, which records sign-ins.
         #[arg(long, conflicts_with = "set", requires = "yes")]
         start_recording: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        compact: bool,
+    },
+    /// What Windows can clean up on the system drive, per category
+    /// (read-only, 16). The system handlers need elevation. `--run` cleans
+    /// the given categories and `--optimize` runs `defrag /O`: elevation and
+    /// `--yes`, only in the virtual machine.
+    Cleanup {
+        /// A category id from the list; repeat for more.
+        #[arg(long, requires = "yes", conflicts_with = "optimize")]
+        run: Vec<String>,
+        /// Optimize the system drive (retrim on an SSD).
+        #[arg(long, requires = "yes")]
+        optimize: bool,
         #[arg(long)]
         yes: bool,
         #[arg(long)]
@@ -747,6 +764,37 @@ fn run_history(run: Option<&str>, compact: bool) -> ExitCode {
     }
 }
 
+fn run_cleanup(ids: &[String], optimize: bool, compact: bool) -> ExitCode {
+    let _com = ComScope::enter();
+    if ids.is_empty() && !optimize {
+        return match cleanup::scan() {
+            Ok(scan) => print_json(&scan, compact),
+            Err(error) => fail(&error, &error, compact),
+        };
+    }
+    let store = match Store::system() {
+        Ok(store) => store,
+        Err(error) => return fail(&error, &error, compact),
+    };
+    let result = if optimize {
+        cleanup::optimize(&store)
+    } else {
+        cleanup::run(&store, ids, &Cancel::new(), |progress| {
+            eprintln!(
+                "[{}/{}] {} {:?}",
+                progress.index + 1,
+                progress.total,
+                progress.id,
+                progress.outcome
+            );
+        })
+    };
+    match result {
+        Ok(record) => print_json(&record, compact),
+        Err(error) => fail(&error, &error, compact),
+    }
+}
+
 fn run_autostart(set: Option<&str>, on: bool, start_recording: bool, compact: bool) -> ExitCode {
     let _com = ComScope::enter();
     if start_recording {
@@ -891,6 +939,12 @@ fn main() -> ExitCode {
             yes: _,
             compact,
         } => run_autostart(set.as_deref(), on, start_recording, compact),
+        Command::Cleanup {
+            run,
+            optimize,
+            yes: _,
+            compact,
+        } => run_cleanup(&run, optimize, compact),
         Command::History { run, compact } => run_history(run.as_deref(), compact),
         Command::Measure {
             phase,

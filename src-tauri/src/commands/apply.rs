@@ -158,6 +158,7 @@ pub async fn history(app: AppHandle) -> Result<History, CommandError> {
         None => Ok(History {
             runs: Vec::new(),
             owned: Default::default(),
+            cleanups: Vec::new(),
         }),
     })
     .await;

@@ -28,6 +28,7 @@ pub struct AppState {
     before: Mutex<Option<BeforeBaseline>>,
     measure_cancel: Mutex<Option<Cancel>>,
     apply_cancel: Mutex<Option<Cancel>>,
+    cleanup_cancel: Mutex<Option<Cancel>>,
     /// One scan, apply, undo or confirmation at a time.
     busy: AtomicBool,
     /// Whether an apply runs, so closing the window asks first (05 §7.4).
@@ -74,6 +75,7 @@ impl AppState {
             before: Mutex::new(None),
             measure_cancel: Mutex::new(None),
             apply_cancel: Mutex::new(None),
+            cleanup_cancel: Mutex::new(None),
             busy: AtomicBool::new(false),
             applying: AtomicBool::new(false),
             measuring: AtomicBool::new(false),
@@ -164,6 +166,18 @@ impl AppState {
 
     pub fn cancel_apply(&self) {
         if let Some(cancel) = lock(&self.apply_cancel).as_ref() {
+            cancel.cancel();
+        }
+    }
+
+    pub fn cleanup_cancel(&self) -> Cancel {
+        let cancel = Cancel::new();
+        *lock(&self.cleanup_cancel) = Some(cancel.clone());
+        cancel
+    }
+
+    pub fn cancel_cleanup(&self) {
+        if let Some(cancel) = lock(&self.cleanup_cancel).as_ref() {
             cancel.cancel();
         }
     }

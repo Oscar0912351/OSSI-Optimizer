@@ -1227,60 +1227,172 @@ button.acct:hover {
   color: var(--red-text);
 }
 
-/* What's new: the notes in the dialog, newest build first, grouped by kind. */
-.dialog .notes {
-  max-height: 300px;
-  margin-top: 10px;
-  padding-right: 6px;
+/* What's new. The small dial counts the changes in the current selection. */
+.dialog:has(> .notes) {
+  --note-color: var(--ember);
+  width: min(600px, calc(100% - 48px));
+  padding: 28px 28px 18px;
+  overflow: hidden;
 }
 
-.notes .note + .note {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.dialog:has(> .notes-meter[data-tone="ok"]) {
+  --note-color: var(--ok);
 }
 
-.notes .note h3 {
+.notes-brand {
+  order: -1;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 8px;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--faint);
+  font-weight: 550;
+  margin-bottom: 12px;
 }
 
-.notes .kind {
-  margin-top: 8px;
-}
-
-.notes .kind b {
-  display: block;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--dim);
-  margin-bottom: 4px;
-}
-
-.notes .kind b[data-kind="new"] {
+.notes-brand svg {
   color: var(--ember);
 }
 
-.notes .kind ul {
-  margin: 0;
-  padding-left: 18px;
+.notes-brand span,
+.notes h3 span {
+  color: var(--dim);
+  font-size: 11.5px;
+  font-weight: 450;
 }
 
-.notes .kind li {
-  font-size: 13px;
-  line-height: 1.5;
-  color: rgba(255, 255, 255, 0.82);
+.dialog:has(> .notes) h2 {
+  font: 550 32px/1.1 var(--ff-display);
+  letter-spacing: -0.035em;
 }
 
-.notes .kind li + li {
-  margin-top: 3px;
+.dialog:has(> .notes) p {
+  margin: 0 142px 28px 0;
+}
+
+.notes-meter {
+  --d: 128px;
+  --uc: 255, 112, 48;
+  --under-glow: 0.65;
+  position: absolute;
+  top: 10px;
+  right: 32px;
+  width: var(--d);
+  height: var(--d);
+  pointer-events: none;
+}
+
+.notes-meter[data-tone="ok"] {
+  --uc: 66, 217, 138;
+}
+
+.notes-meter::before {
+  content: "";
+  position: absolute;
+  inset: -80px -120px;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--note-color) 22%, transparent), transparent 68%);
+}
+
+.notes-meter .dial {
+  --dx: 50%;
+  --dy: 50%;
+}
+
+.notes-meter .disc {
+  box-shadow: inset 0 1px 0 var(--fill-strong), inset 0 -18px 26px -22px rgba(var(--uc), var(--under-glow));
+}
+
+.notes-meter .dc .n {
+  font-size: 32px;
+  font-weight: 450;
+}
+
+.notes-meter .dc .u {
+  font-size: 11px;
+}
+
+.notes-meter .ring .tick {
+  stroke-width: 3;
+  stroke: var(--wait);
+}
+
+.notes-meter .ring .arc,
+.notes-meter .ring .full {
+  stroke-width: 10;
+}
+
+.dialog:has(> .notes) .seg {
+  flex: none;
+  margin-bottom: 14px;
+}
+
+.dialog:has(> .notes) .seg button {
+  flex: 1;
+  text-align: center;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.dialog .notes {
+  margin: 0 -28px;
+  padding: 0 28px;
+  border-block: 1px solid var(--line);
+  overscroll-behavior: contain;
+  outline-offset: -3px;
+  background: color-mix(in srgb, var(--bg) 26%, transparent);
+}
+
+.seg + .notes {
+  height: clamp(256px, 49cqh, 400px);
+}
+
+.notes section {
+  padding: 13px 0;
+}
+
+.notes section + section {
+  border-top: 1px solid var(--line);
+}
+
+.notes h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.notes h3 svg {
+  width: 30px;
+  height: 30px;
+  padding: 7px;
+  border-radius: 50%;
+  color: var(--note-color);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.notes h3 span {
+  margin-left: auto;
+}
+
+.notes ul {
+  padding-left: 42px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--dim);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.notes strong {
+  color: var(--text);
+  font-weight: 425;
+}
+
+.notes li + li {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
 }
 
 /* The hairline progress while the update downloads in the dialog. */

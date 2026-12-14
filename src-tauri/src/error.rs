@@ -87,6 +87,10 @@ pub enum CommandError {
     Autostart {
         error: ossi_engine::autostart::AutostartError,
     },
+    #[error("{error}")]
+    Cleanup {
+        error: ossi_engine::cleanup::CleanupError,
+    },
     /// Plans and apply need a scan first.
     #[error("scan this PC first")]
     NoScan,
@@ -109,6 +113,12 @@ impl From<ossi_engine::apply::ApplyError> for CommandError {
 impl From<ossi_engine::autostart::AutostartError> for CommandError {
     fn from(error: ossi_engine::autostart::AutostartError) -> Self {
         Self::Autostart { error }
+    }
+}
+
+impl From<ossi_engine::cleanup::CleanupError> for CommandError {
+    fn from(error: ossi_engine::cleanup::CleanupError) -> Self {
+        Self::Cleanup { error }
     }
 }
 

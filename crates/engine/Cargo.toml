@@ -21,6 +21,9 @@ specta-typescript = { version = "=0.0.15", optional = true }
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+# The `interface` and `implement` macros for the Disk Cleanup handlers (16 §4)
+# name `::windows_core`; already in the lock through `windows`.
+windows-core = "0.62.2"
 
 [features]
 # Derives TypeScript types for the app shell (src-tauri), see 01 §6.

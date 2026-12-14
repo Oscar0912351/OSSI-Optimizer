@@ -213,7 +213,13 @@ pub(crate) fn read_value(root: HKEY, path: &str, name: &str) -> ProbeResult<Opti
 }
 
 /// An open key, closed on drop.
-struct Key(HKEY);
+pub(crate) struct Key(HKEY);
+
+impl Key {
+    pub(crate) fn raw(&self) -> HKEY {
+        self.0
+    }
+}
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -222,7 +228,7 @@ impl Drop for Key {
     }
 }
 
-fn open(root: HKEY, path: &str) -> ProbeResult<Option<Key>> {
+pub(crate) fn open(root: HKEY, path: &str) -> ProbeResult<Option<Key>> {
     let path = wide(path);
     let mut key = HKEY::default();
     // SAFETY: the path is null-terminated; the key is closed by `Key`.

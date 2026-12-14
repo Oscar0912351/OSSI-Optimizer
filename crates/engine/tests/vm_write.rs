@@ -468,3 +468,44 @@ fn startup_app_switches_round_trip() {
     };
     assert_eq!(states(&after), states(&before), "every app as before");
 }
+
+/// 16 §11 C2: cleans the safe categories and optimizes the drive. A shader
+/// file the engine empties itself goes; a file in use stays. Writes a
+/// cleanup record each time.
+#[test]
+#[ignore = "deletes files; only in the test VM"]
+fn cleanup_and_drive_optimization_run() {
+    use ossi_engine::cleanup::{self, CleanupOutcome};
+    use ossi_engine::measure::Cancel;
+    use ossi_engine::store::Store;
+    if !in_vm() {
+        return;
+    }
+    let _com = ComScope::enter();
+    let store = Store::system().unwrap();
+    let scan = cleanup::scan().unwrap();
+    assert!(scan.drive.free_bytes.is_some());
+    let cache =
+        std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join(r"NVIDIA\DXCache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("ossi-test.bin"), vec![1u8; 4096]).unwrap();
+    let ids: Vec<String> = scan
+        .items
+        .iter()
+        .filter(|i| i.preselected)
+        .map(|i| i.id.clone())
+        .chain(["cache.shaders".to_owned()])
+        .collect();
+    let record = cleanup::run(&store, &ids, &Cancel::new(), |_| {}).unwrap();
+    assert_eq!(record.items.len(), ids.len());
+    for item in &record.items {
+        assert_eq!(item.outcome, CleanupOutcome::Done, "{}", item.id);
+    }
+    assert!(!cache.join("ossi-test.bin").exists());
+    assert!(cache.is_dir(), "the root stays");
+    assert!(store.cleanups().unwrap().iter().any(|r| r.id == record.id));
+
+    let optimized = cleanup::optimize(&store).unwrap();
+    let result = optimized.optimize.unwrap();
+    assert_eq!(result.outcome, CleanupOutcome::Done);
+}

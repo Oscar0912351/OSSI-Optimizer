@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } fr
 import { useFlow, type Toast } from "../../app/store";
 import { Check, Warning } from "./icons";
 
-const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex=\"-1\"])";
+const FOCUSABLE = ':is(button, input, select, textarea, [href], [tabindex]):not(:disabled):not([tabindex="-1"])';
 
 function restoreFallbackFocus() {
   const target =

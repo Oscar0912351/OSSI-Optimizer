@@ -22,6 +22,7 @@ import type {
   Skipped,
   TweakInfo,
   UndoReport_Serialize,
+  CleanupScan_Serialize,
 } from "../../src/shared/bindings";
 
 export const SCAN_ID = "scan-anon-0001";
@@ -724,5 +725,34 @@ export function buildAutostartList(mode: string): AutostartList_Serialize {
     live: true,
     packaged_unavailable: null,
     read_at: "2026-12-13T09:00:00Z",
+  };
+}
+
+/** Plan 16: a system drive with something to clean in each kind of group. */
+export function buildCleanupScan(mode: string): CleanupScan_Serialize {
+  const item = (id: string, bytes: number | null, cost: CleanupScan_Serialize["items"][number]["cost"] = null, irreversible = false) => ({
+    id,
+    preselected: cost === null,
+    cost,
+    irreversible,
+    bytes,
+    unavailable: bytes === null ? ("not_recorded" as const) : null,
+  });
+  const items =
+    mode === "empty"
+      ? [item("temp.user", 0), item("cache.thumbnails", 0)]
+      : [
+          item("temp.user", 3_450_770_472),
+          item("cache.internet", 386_378_848),
+          item("cache.thumbnails", 28_574_040),
+          item("logs.setup", 0),
+          item("cache.shaders", 897_890_090, "shader_rebuild"),
+          item("windows.previous", 12_000_000_000, "no_windows_rollback", true),
+          item("update.reset-base", null, "updates_permanent", true),
+        ];
+  return {
+    drive: { letter: "C:", free_bytes: 1_287_358_902_272, total_bytes: 1_999_233_871_872, action: "retrim" },
+    items,
+    read_at: "2026-12-14T10:00:00Z",
   };
 }

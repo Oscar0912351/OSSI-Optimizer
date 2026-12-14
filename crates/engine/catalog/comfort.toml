@@ -119,3 +119,53 @@ key = 'Control Panel\Desktop'
 name = "MenuShowDelay"
 value = { string = "100" }
 from = [{ string = "400" }]
+
+# Storage Sense on with Windows' defaults (16 §8): temporary files apps do
+# not use, and the Recycle Bin after 30 days, when the drive runs low. The
+# same value Settings > System > Storage writes. Frees space, not speed.
+[[tweak]]
+id = "comfort.storage-sense.on"
+tier = "allin"
+group = "comfort"
+costs = []
+evidence = "A"
+effect = "documented"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/configuration/storage/storage-sense",
+    "https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/free-up-drive-space-in-windows",
+    "https://stealthpuppy.com/windows-10-storage-sense-intune/",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "user"
+key = 'Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'
+name = "01"
+value = { dword = 1 }
+
+# Hibernation off (16 §8): hiberfil.sys, about the size of the RAM, is
+# removed at the next start. Fast Startup and hybrid sleep need it, so both
+# stop. Only on desktops: a laptop hibernates when the battery runs out.
+[[tweak]]
+id = "comfort.hibernation.off"
+tier = "allin"
+group = "comfort"
+costs = ["feature"]
+evidence = "A"
+effect = "documented"
+applies_when = 'chassis == "desktop" and not power.has_battery'
+reboot = "required"
+lifecycle = "active"
+sources = [
+    "https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/disable-and-re-enable-hibernation",
+    "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SYSTEM\CurrentControlSet\Control\Power'
+name = "HibernateEnabled"
+value = { dword = 0 }

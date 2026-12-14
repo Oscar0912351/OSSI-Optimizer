@@ -103,6 +103,20 @@ export const commands = {
 	 */
 	autostartStartRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecorderState>("autostart_start_recording", undefined, options),
 	/**
+	 *  What Windows can clean up on the system drive, per category (16).
+	 *  Reads only; can take a minute while Windows measures.
+	 */
+	cleanupScan: (options?: InvokeOptions) => __TAURI_INVOKE<CleanupScan_Serialize>("cleanup_scan", undefined, options),
+	/**
+	 *  Cleans the chosen categories; progress on `cleanup://progress`.
+	 *  `cancel_cleanup` stops after the handler that runs. Never while another
+	 *  task runs.
+	 */
+	cleanupRun: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<CleanupRecord_Serialize>("cleanup_run", { ids }, options),
+	cancelCleanup: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_cleanup", undefined, options),
+	/**  Optimizes the system drive with Windows' `defrag /O` (16 §13). */
+	cleanupOptimize: (options?: InvokeOptions) => __TAURI_INVOKE<CleanupRecord_Serialize>("cleanup_optimize", undefined, options),
+	/**
 	 *  Restarts Windows without forcing programs to close (05 §8.1). Only
 	 *  after the user's click.
 	 */
@@ -184,6 +198,7 @@ export const events = {
 	appResume: makeEvent<ResumeEvent, ResumeEvent>("app://resume"),
 	applyProgress: makeEvent<ApplyProgressEvent, ApplyProgressEvent>("apply://progress"),
 	applyStarted: makeEvent<ApplyStartedEvent_Serialize, ApplyStartedEvent_Deserialize>("apply://started"),
+	cleanupProgress: makeEvent<CleanupProgressEvent_Serialize, CleanupProgressEvent_Deserialize>("cleanup://progress"),
 	measureProgress: makeEvent<MeasureProgressEvent, MeasureProgressEvent>("measure://progress"),
 	scanProgress: makeEvent<ScanProgressEvent, ScanProgressEvent>("scan://progress"),
 	updateProgress: makeEvent<UpdateProgressEvent, UpdateProgressEvent>("update://progress"),
@@ -455,6 +470,191 @@ export type Change_Serialize = {
 
 export type Chassis = "desktop" | "laptop" | "tablet";
 
+/**
+ *  What a category costs beyond disk space. A category with a cost is never
+ *  selected in advance (16 §5, B29).
+ */
+export type CleanupCost = 
+/**  The user's own deleted files are gone for good. */
+"deletes_your_files" | 
+/**
+ *  Each game loads slower and may stutter the first time while shaders
+ *  are compiled again.
+ */
+"shader_rebuild" | 
+/**  Going back to the previous version of Windows is no longer possible. */
+"no_windows_rollback" | 
+/**  Reset this PC has to download Windows. */
+"reset_downloads" | 
+/**  A driver can no longer be rolled back. */
+"no_driver_rollback" | 
+/**  Unused language resources have to be downloaded again. */
+"language_download" | 
+/**  Installed updates can no longer be uninstalled. */
+"updates_permanent";
+
+export type CleanupDrive = CleanupDrive_Serialize | CleanupDrive_Deserialize;
+
+export type CleanupDrive_Deserialize = {
+	/**  `C:`. */
+	letter: string,
+	free_bytes?: number | null,
+	total_bytes?: number | null,
+	action: DriveAction,
+};
+
+export type CleanupDrive_Serialize = {
+	/**  `C:`. */
+	letter: string,
+	free_bytes: number | null,
+	total_bytes: number | null,
+	action: DriveAction,
+};
+
+export type CleanupError = { error: "unreadable"; reason: UnknownReason } | { error: "other_user" } | { error: "unknown"; id: string } | { error: "nothing_selected" } | { error: "store"; store: StoreError };
+
+/**  What can be cleaned in one category and what Windows estimates it frees. */
+export type CleanupItem = CleanupItem_Serialize | CleanupItem_Deserialize;
+
+export type CleanupItemResult = CleanupItemResult_Serialize | CleanupItemResult_Deserialize;
+
+export type CleanupItemResult_Deserialize = {
+	id: string,
+	/**
+	 *  Windows' estimate just before it cleaned, plus what the engine
+	 *  deleted itself.
+	 */
+	estimate_bytes?: number | null,
+	/**  Files the engine left because they were in use. */
+	skipped_files: number,
+	outcome: CleanupOutcome,
+};
+
+export type CleanupItemResult_Serialize = {
+	id: string,
+	/**
+	 *  Windows' estimate just before it cleaned, plus what the engine
+	 *  deleted itself.
+	 */
+	estimate_bytes: number | null,
+	/**  Files the engine left because they were in use. */
+	skipped_files: number,
+	outcome: CleanupOutcome,
+};
+
+/**  What can be cleaned in one category and what Windows estimates it frees. */
+export type CleanupItem_Deserialize = {
+	id: string,
+	preselected: boolean,
+	cost?: CleanupCost | null,
+	irreversible: boolean,
+	/**
+	 *  Windows' estimate. `None` with `unavailable` when it could not be
+	 *  measured, or when Windows does not report it ahead (`/ResetBase`).
+	 */
+	bytes?: number | null,
+	unavailable?: UnknownReason | null,
+};
+
+/**  What can be cleaned in one category and what Windows estimates it frees. */
+export type CleanupItem_Serialize = {
+	id: string,
+	preselected: boolean,
+	cost: CleanupCost | null,
+	irreversible: boolean,
+	/**
+	 *  Windows' estimate. `None` with `unavailable` when it could not be
+	 *  measured, or when Windows does not report it ahead (`/ResetBase`).
+	 */
+	bytes: number | null,
+	unavailable: UnknownReason | null,
+};
+
+export type CleanupOutcome = { outcome: "done" } | { outcome: "failed"; message: string } | 
+/**  Stopped before or while it ran. */
+{ outcome: "cancelled" };
+
+/**  Sent when a category starts and when it ends. */
+export type CleanupProgress = CleanupProgress_Serialize | CleanupProgress_Deserialize;
+
+/**  When a cleanup category starts and ends (16 §9). */
+export type CleanupProgressEvent = CleanupProgressEvent_Serialize | CleanupProgressEvent_Deserialize;
+
+/**  When a cleanup category starts and ends (16 §9). */
+export type CleanupProgressEvent_Deserialize = CleanupProgress_Deserialize;
+
+/**  When a cleanup category starts and ends (16 §9). */
+export type CleanupProgressEvent_Serialize = CleanupProgress_Serialize;
+
+/**  Sent when a category starts and when it ends. */
+export type CleanupProgress_Deserialize = {
+	id: string,
+	/**  Zero-based place in the selection. */
+	index: number,
+	total: number,
+	/**  `None` while it runs. */
+	outcome?: CleanupOutcome | null,
+};
+
+/**  Sent when a category starts and when it ends. */
+export type CleanupProgress_Serialize = {
+	id: string,
+	/**  Zero-based place in the selection. */
+	index: number,
+	total: number,
+	/**  `None` while it runs. */
+	outcome: CleanupOutcome | null,
+};
+
+/**  One cleanup or drive optimization, as stored and shown in History. */
+export type CleanupRecord = CleanupRecord_Serialize | CleanupRecord_Deserialize;
+
+/**  One cleanup or drive optimization, as stored and shown in History. */
+export type CleanupRecord_Deserialize = {
+	/**  Sortable by time, like a run id. */
+	id: string,
+	schema: number,
+	drive: string,
+	started_at: string,
+	finished_at: string,
+	free_before?: number | null,
+	free_after?: number | null,
+	/**  Empty for a drive optimization. */
+	items: CleanupItemResult_Deserialize[],
+	optimize?: OptimizeResult | null,
+};
+
+/**  One cleanup or drive optimization, as stored and shown in History. */
+export type CleanupRecord_Serialize = {
+	/**  Sortable by time, like a run id. */
+	id: string,
+	schema: number,
+	drive: string,
+	started_at: string,
+	finished_at: string,
+	free_before: number | null,
+	free_after: number | null,
+	/**  Empty for a drive optimization. */
+	items: CleanupItemResult_Serialize[],
+	optimize: OptimizeResult | null,
+};
+
+export type CleanupScan = CleanupScan_Serialize | CleanupScan_Deserialize;
+
+export type CleanupScan_Deserialize = {
+	drive: CleanupDrive_Deserialize,
+	/**  In the order of the table: what costs nothing first. */
+	items: CleanupItem_Deserialize[],
+	read_at: string,
+};
+
+export type CleanupScan_Serialize = {
+	drive: CleanupDrive_Serialize,
+	/**  In the order of the table: what costs nothing first. */
+	items: CleanupItem_Serialize[],
+	read_at: string,
+};
+
 /**  The window was asked to close while an apply runs (05 §7.4). */
 export type CloseRequestedEvent = null;
 
@@ -462,7 +662,7 @@ export type CloseRequestedEvent = null;
  *  What a command returns when it fails. The engine's own errors keep
  *  their shape, so the UI can tell them apart.
  */
-export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | { kind: "autostart"; error: AutostartError } | 
+export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | { kind: "autostart"; error: AutostartError } | { kind: "cleanup"; error: CleanupError } | 
 /**  Plans and apply need a scan first. */
 { kind: "no_scan" } | 
 /**  Another scan, apply, undo or confirmation runs. */
@@ -589,6 +789,15 @@ export type DisplayMode = {
 };
 
 export type Drive = "system";
+
+/**  What optimizing the drive does on this disk (16 §13). */
+export type DriveAction = 
+/**  SSD: the drive is told which blocks are free. */
+"retrim" | 
+/**  HDD. */
+"defragment" | 
+/**  The media type is unknown; Windows picks. */
+"optimize";
 
 export type DriveEncryption = {
 	protection: Protection,
@@ -732,12 +941,22 @@ export type History = History_Serialize | History_Deserialize;
 export type History_Deserialize = {
 	runs: RunSummary_Deserialize[],
 	owned: { [key in string]: Owned },
+	/**
+	 *  Cleanups and drive optimizations, newest first (16 F6). They have
+	 *  no undo.
+	 */
+	cleanups?: CleanupRecord_Deserialize[],
 };
 
 /**  Every run, newest first, and what each still owns (07 §5.8). */
 export type History_Serialize = {
 	runs: RunSummary_Serialize[],
 	owned: { [key in string]: Owned },
+	/**
+	 *  Cleanups and drive optimizations, newest first (16 F6). They have
+	 *  no undo.
+	 */
+	cleanups: CleanupRecord_Serialize[],
 };
 
 /**
@@ -1050,6 +1269,11 @@ export type OpValue = { kind: "absent" } | { kind: "dword"; value: number } | { 
 { kind: "changed_scheme"; value: string } | { kind: "bool"; value: boolean } | 
 /**  An installed package by its full name. */
 { kind: "package"; value: string };
+
+export type OptimizeResult = {
+	action: DriveAction,
+	outcome: CleanupOutcome,
+};
 
 export type OsInfo = {
 	build: number,

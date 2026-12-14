@@ -1,0 +1,718 @@
+//! The Cleanup tab (16): what Windows' own Disk Cleanup handlers can remove
+//! from the system drive, removing it, and optimizing the drive (16 §13).
+//!
+//! Nothing here is a tweak: a deletion has no snapshot and no undo. Every
+//! cleanup is written to the data folder and shown in History (F6), and it
+//! is never counted as a performance gain (B21). Sizes before are Windows'
+//! estimates; what was freed is the change in free space, read before and
+//! after (16 §1).
+
+mod categories;
+mod handlers;
+mod own;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData};
+
+pub use categories::CleanupCost;
+use categories::{Base, Category, Extra, CATEGORIES};
+use handlers::{HandlerError, Mode};
+
+use crate::measure::Cancel;
+use crate::profile::storage;
+use crate::profile::user::interactive_user;
+use crate::profile::{Media, UnknownReason};
+use crate::run::new_run_id;
+use crate::store::{Store, StoreError};
+use crate::sys::{process, shell, token};
+
+/// Raised when the stored form of a cleanup changes.
+pub const CLEANUP_SCHEMA: u32 = 1;
+/// All handlers are measured at once; one that takes longer is shown as
+/// unknown instead of holding up the list. Update Cleanup is the slow one.
+const SCAN_LIMIT: Duration = Duration::from_secs(180);
+const RESET_BASE_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+const OPTIMIZE_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+/// DISM: done, a restart completes it.
+const RESTART_REQUIRED: i32 = 3010;
+
+/// What can be cleaned in one category and what Windows estimates it frees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupItem {
+    pub id: String,
+    pub preselected: bool,
+    pub cost: Option<CleanupCost>,
+    pub irreversible: bool,
+    /// Windows' estimate. `None` with `unavailable` when it could not be
+    /// measured, or when Windows does not report it ahead (`/ResetBase`).
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub bytes: Option<u64>,
+    pub unavailable: Option<UnknownReason>,
+}
+
+/// What optimizing the drive does on this disk (16 §13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum DriveAction {
+    /// SSD: the drive is told which blocks are free.
+    Retrim,
+    /// HDD.
+    Defragment,
+    /// The media type is unknown; Windows picks.
+    Optimize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupDrive {
+    /// `C:`.
+    pub letter: String,
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub free_bytes: Option<u64>,
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub total_bytes: Option<u64>,
+    pub action: DriveAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupScan {
+    pub drive: CleanupDrive,
+    /// In the order of the table: what costs nothing first.
+    pub items: Vec<CleanupItem>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
+    pub read_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CleanupOutcome {
+    Done,
+    Failed {
+        message: String,
+    },
+    /// Stopped before or while it ran.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupItemResult {
+    pub id: String,
+    /// Windows' estimate just before it cleaned, plus what the engine
+    /// deleted itself.
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub estimate_bytes: Option<u64>,
+    /// Files the engine left because they were in use.
+    pub skipped_files: u32,
+    pub outcome: CleanupOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct OptimizeResult {
+    pub action: DriveAction,
+    pub outcome: CleanupOutcome,
+}
+
+/// One cleanup or drive optimization, as stored and shown in History.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupRecord {
+    /// Sortable by time, like a run id.
+    pub id: String,
+    pub schema: u32,
+    pub drive: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
+    pub finished_at: OffsetDateTime,
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub free_before: Option<u64>,
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub free_after: Option<u64>,
+    /// Empty for a drive optimization.
+    pub items: Vec<CleanupItemResult>,
+    pub optimize: Option<OptimizeResult>,
+}
+
+/// Sent when a category starts and when it ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupProgress {
+    pub id: String,
+    /// Zero-based place in the selection.
+    pub index: u32,
+    pub total: u32,
+    /// `None` while it runs.
+    pub outcome: Option<CleanupOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "error", rename_all = "snake_case")]
+pub enum CleanupError {
+    #[error("the system drive could not be read: {reason}")]
+    Unreadable { reason: UnknownReason },
+    #[error("the app runs as another user than the one signed in")]
+    OtherUser,
+    #[error("{id} is not a cleanup category")]
+    Unknown { id: String },
+    #[error("nothing is selected")]
+    NothingSelected,
+    #[error("{store}")]
+    Store { store: StoreError },
+}
+
+impl From<StoreError> for CleanupError {
+    fn from(store: StoreError) -> Self {
+        Self::Store { store }
+    }
+}
+
+impl From<UnknownReason> for CleanupError {
+    fn from(reason: UnknownReason) -> Self {
+        match reason {
+            UnknownReason::OtherUser => Self::OtherUser,
+            reason => Self::Unreadable { reason },
+        }
+    }
+}
+
+/// The handlers clean the process user's temporary files and caches, so it
+/// must be the user who is signed in (01 §5).
+fn same_user() -> Result<(), CleanupError> {
+    let user = interactive_user()?;
+    if !token::process_user_sid()?.eq_ignore_ascii_case(&user.sid) {
+        return Err(CleanupError::OtherUser);
+    }
+    Ok(())
+}
+
+fn free_bytes(drive: &str) -> Option<u64> {
+    storage::free_space(drive)
+        .inspect_err(|reason| {
+            log::warn!("cleanup: free space on {drive} could not be read: {reason}")
+        })
+        .ok()
+        .map(|(free, _)| free)
+}
+
+fn action(media: Option<Media>) -> DriveAction {
+    match media {
+        Some(Media::Ssd) => DriveAction::Retrim,
+        Some(Media::Hdd) => DriveAction::Defragment,
+        None => DriveAction::Optimize,
+    }
+}
+
+/// The system disk's media type, when the scan of the disks can tell.
+fn system_media(drive: &str) -> Option<Media> {
+    let info = storage::read(&Ok(drive.to_owned()));
+    info.disks
+        .known()?
+        .iter()
+        .find(|d| d.is_system.known() == Some(&true))
+        .and_then(|d| d.media.known().copied())
+}
+
+/// Known folders the engine's own roots live under.
+struct Bases {
+    local_app_data: Option<PathBuf>,
+    program_data: Option<PathBuf>,
+}
+
+impl Bases {
+    fn read() -> Self {
+        let folder = |id, name: &str| {
+            shell::known_folder(id)
+                .inspect_err(|reason| log::warn!("cleanup: {name} could not be found: {reason}"))
+                .ok()
+                .map(PathBuf::from)
+        };
+        Self {
+            local_app_data: folder(&FOLDERID_LocalAppData, "LocalAppData"),
+            program_data: folder(&FOLDERID_ProgramData, "ProgramData"),
+        }
+    }
+
+    fn roots(&self, category: &Category) -> Vec<PathBuf> {
+        category
+            .own
+            .iter()
+            .filter_map(|root| {
+                let base = match root.base {
+                    Base::LocalAppData => self.local_app_data.as_deref(),
+                    Base::ProgramData => self.program_data.as_deref(),
+                }?;
+                Some(base.join(root.path))
+            })
+            .collect()
+    }
+}
+
+/// The handlers of a category that this PC has.
+fn present<'a>(category: &'a Category, installed: &HashSet<String>) -> Vec<&'a str> {
+    category
+        .handlers
+        .iter()
+        .copied()
+        .filter(|h| installed.contains(&h.to_ascii_lowercase()))
+        .collect()
+}
+
+fn installed() -> HashSet<String> {
+    handlers::installed()
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect()
+}
+
+/// Adds up a category's sources. Known when at least one source could be
+/// measured; otherwise unknown with the first reason.
+fn combine(parts: Vec<Result<u64, UnknownReason>>) -> (Option<u64>, Option<UnknownReason>) {
+    let mut total = None;
+    let mut reason = None;
+    for part in parts {
+        match part {
+            Ok(bytes) => total = Some(total.unwrap_or(0) + bytes),
+            Err(why) => {
+                reason.get_or_insert(why);
+            }
+        }
+    }
+    match total {
+        Some(bytes) => (Some(bytes), None),
+        None => (None, reason),
+    }
+}
+
+/// What every category on this PC can free on the system drive. Reads only;
+/// needs elevation for the system handlers.
+pub fn scan() -> Result<CleanupScan, CleanupError> {
+    same_user()?;
+    let drive = storage::system_drive()?;
+    let volume = format!("{drive}\\");
+    let installed = installed();
+    let bases = Bases::read();
+
+    // Every handler at once, each on its own thread.
+    let started = Instant::now();
+    let mut pending = Vec::new();
+    for category in CATEGORIES {
+        for name in present(category, &installed) {
+            let (name_owned, volume) = (name.to_owned(), volume.clone());
+            let receiver = handlers::on_sta(move || {
+                handlers::handle(&name_owned, &volume, Mode::Measure, Cancel::new())
+            });
+            pending.push((category.id, name, receiver));
+        }
+    }
+    let mut measured: Vec<(&str, Result<u64, UnknownReason>)> = Vec::new();
+    for (id, name, receiver) in pending {
+        let left = SCAN_LIMIT.saturating_sub(started.elapsed());
+        let result = match receiver.recv_timeout(left) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(HandlerError::Missing)) => continue,
+            Ok(Err(HandlerError::Cancelled)) => Err(UnknownReason::Failed("cancelled".into())),
+            Ok(Err(HandlerError::Failed(message))) => {
+                log::warn!("cleanup: {name} could not be measured: {message}");
+                Err(UnknownReason::Failed(message))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                log::warn!(
+                    "cleanup: {name} did not answer within {} s",
+                    SCAN_LIMIT.as_secs()
+                );
+                Err(UnknownReason::Failed(format!(
+                    "{name} did not answer in time"
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(UnknownReason::Failed(format!("{name} stopped")))
+            }
+        };
+        measured.push((id, result));
+    }
+
+    let items = CATEGORIES
+        .iter()
+        .filter_map(|category| {
+            let mut parts: Vec<Result<u64, UnknownReason>> = measured
+                .iter()
+                .filter(|(id, _)| *id == category.id)
+                .map(|(_, r)| r.clone())
+                .collect();
+            let had_handler = !present(category, &installed).is_empty();
+            for root in bases.roots(category) {
+                match own::size(&root) {
+                    Ok(Some(bytes)) => parts.push(Ok(bytes)),
+                    Ok(None) => {}
+                    Err(error) => parts.push(Err(UnknownReason::Failed(format!(
+                        "{} could not be read: {error}",
+                        root.display()
+                    )))),
+                }
+            }
+            if category.extra == Extra::ResetBase {
+                return Some(item(category, None, Some(UnknownReason::NotRecorded)));
+            }
+            if parts.is_empty() {
+                // Windows can have the handler and report nothing (S_FALSE).
+                return had_handler.then(|| item(category, Some(0), None));
+            }
+            let (bytes, unavailable) = combine(parts);
+            Some(item(category, bytes, unavailable))
+        })
+        .collect();
+
+    let (free, total) = match storage::free_space(&drive) {
+        Ok((free, total)) => (Some(free), Some(total)),
+        Err(reason) => {
+            log::warn!("cleanup: free space on {drive} could not be read: {reason}");
+            (None, None)
+        }
+    };
+    let scan = CleanupScan {
+        drive: CleanupDrive {
+            action: action(system_media(&drive)),
+            letter: drive,
+            free_bytes: free,
+            total_bytes: total,
+        },
+        items,
+        read_at: OffsetDateTime::now_utc(),
+    };
+    log::info!(
+        "cleanup: {} categories measured in {} ms",
+        scan.items.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(scan)
+}
+
+fn item(
+    category: &Category,
+    bytes: Option<u64>,
+    unavailable: Option<UnknownReason>,
+) -> CleanupItem {
+    CleanupItem {
+        id: category.id.to_owned(),
+        preselected: category.preselected,
+        cost: category.cost,
+        irreversible: category.irreversible,
+        bytes,
+        unavailable,
+    }
+}
+
+/// The categories asked for, each once, in the table's order.
+fn selection(ids: &[String]) -> Result<Vec<&'static Category>, CleanupError> {
+    for id in ids {
+        if categories::find(id).is_none() {
+            return Err(CleanupError::Unknown { id: id.clone() });
+        }
+    }
+    let chosen: Vec<&'static Category> = CATEGORIES
+        .iter()
+        .filter(|c| ids.iter().any(|id| id == c.id))
+        .collect();
+    if chosen.is_empty() {
+        return Err(CleanupError::NothingSelected);
+    }
+    Ok(chosen)
+}
+
+fn dism_reset_base() -> Result<(), String> {
+    let dism = Path::new(&shell::expand("%SystemRoot%"))
+        .join("System32")
+        .join("Dism.exe");
+    let args = [
+        "/Online",
+        "/Cleanup-Image",
+        "/StartComponentCleanup",
+        "/ResetBase",
+        "/Quiet",
+    ];
+    match process::run(&dism, &args, RESET_BASE_LIMIT) {
+        Ok(0 | RESTART_REQUIRED) => Ok(()),
+        Ok(code) => Err(format!("DISM ended with {code}")),
+        Err(process::RunError::Timeout) => Err("DISM did not finish in time".into()),
+        Err(process::RunError::Start(error)) => Err(format!("DISM could not start: {error}")),
+    }
+}
+
+/// Cleans one category. Handlers that this PC no longer has are passed by.
+fn clean(
+    category: &Category,
+    volume: &str,
+    installed: &HashSet<String>,
+    bases: &Bases,
+    cancel: &Cancel,
+) -> CleanupItemResult {
+    let mut estimate: Option<u64> = None;
+    let mut skipped = 0u32;
+    let mut failures = Vec::new();
+    let mut cancelled = false;
+    for name in present(category, installed) {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let (name_owned, volume, cancel) = (name.to_owned(), volume.to_owned(), cancel.clone());
+        let receiver =
+            handlers::on_sta(move || handlers::handle(&name_owned, &volume, Mode::Purge, cancel));
+        match receiver.recv() {
+            Ok(Ok(bytes)) => {
+                estimate = Some(estimate.unwrap_or(0) + bytes);
+                log::info!("cleanup: {name} cleaned (Windows estimated {bytes} bytes)");
+            }
+            Ok(Err(HandlerError::Missing)) => {}
+            Ok(Err(HandlerError::Cancelled)) => {
+                cancelled = true;
+                break;
+            }
+            Ok(Err(HandlerError::Failed(message))) => {
+                log::warn!("cleanup: {name} failed: {message}");
+                failures.push(format!("{name}: {message}"));
+            }
+            Err(_) => failures.push(format!("{name}: the handler thread stopped")),
+        }
+    }
+    if !cancelled {
+        for root in bases.roots(category) {
+            match own::empty(&root) {
+                Ok(done) => {
+                    estimate = Some(estimate.unwrap_or(0) + done.deleted_bytes);
+                    skipped += done.skipped;
+                    log::info!(
+                        "cleanup: {} emptied ({} bytes, {} files in use)",
+                        root.display(),
+                        done.deleted_bytes,
+                        done.skipped
+                    );
+                }
+                Err(error) => failures.push(format!("{}: {error}", root.display())),
+            }
+        }
+        if category.extra == Extra::ResetBase {
+            if cancel.is_cancelled() {
+                cancelled = true;
+            } else if let Err(message) = dism_reset_base() {
+                log::warn!("cleanup: /ResetBase failed: {message}");
+                failures.push(message);
+            } else {
+                log::info!("cleanup: the component store was reset");
+            }
+        }
+    }
+    let outcome = if cancelled {
+        CleanupOutcome::Cancelled
+    } else if failures.is_empty() {
+        CleanupOutcome::Done
+    } else {
+        CleanupOutcome::Failed {
+            message: failures.join("; "),
+        }
+    };
+    CleanupItemResult {
+        id: category.id.to_owned(),
+        estimate_bytes: estimate,
+        skipped_files: skipped,
+        outcome,
+    }
+}
+
+/// Cleans the chosen categories on the system drive, one after another,
+/// and stores what happened. Holds the data folder's lock (05 §3).
+/// `cancel` stops after the handler that runs, or asks it to stop.
+pub fn run(
+    store: &Store,
+    ids: &[String],
+    cancel: &Cancel,
+    mut progress: impl FnMut(CleanupProgress),
+) -> Result<CleanupRecord, CleanupError> {
+    let chosen = selection(ids)?;
+    same_user()?;
+    let drive = storage::system_drive()?;
+    let volume = format!("{drive}\\");
+    let _lock = store.lock()?;
+    let installed = installed();
+    let bases = Bases::read();
+    let started_at = OffsetDateTime::now_utc();
+    let free_before = free_bytes(&drive);
+    let total = chosen.len() as u32;
+    let mut items = Vec::new();
+    for (index, category) in chosen.iter().enumerate() {
+        let step = |outcome| CleanupProgress {
+            id: category.id.to_owned(),
+            index: index as u32,
+            total,
+            outcome,
+        };
+        let result = if cancel.is_cancelled() {
+            CleanupItemResult {
+                id: category.id.to_owned(),
+                estimate_bytes: None,
+                skipped_files: 0,
+                outcome: CleanupOutcome::Cancelled,
+            }
+        } else {
+            progress(step(None));
+            clean(category, &volume, &installed, &bases, cancel)
+        };
+        progress(step(Some(result.outcome.clone())));
+        items.push(result);
+    }
+    let record = CleanupRecord {
+        id: new_run_id(started_at),
+        schema: CLEANUP_SCHEMA,
+        free_after: free_bytes(&drive),
+        drive,
+        started_at,
+        finished_at: OffsetDateTime::now_utc(),
+        free_before,
+        items,
+        optimize: None,
+    };
+    store.save_cleanup(&record)?;
+    log::info!(
+        "cleanup: {} done, free space {:?} -> {:?}",
+        record.id,
+        record.free_before,
+        record.free_after
+    );
+    Ok(record)
+}
+
+/// Runs Windows' own drive optimization on the system drive (`defrag /O`):
+/// retrim on an SSD, defragmentation on an HDD (16 §13). Holds the lock.
+pub fn optimize(store: &Store) -> Result<CleanupRecord, CleanupError> {
+    let drive = storage::system_drive()?;
+    let _lock = store.lock()?;
+    let action = action(system_media(&drive));
+    let started_at = OffsetDateTime::now_utc();
+    let free_before = free_bytes(&drive);
+    let defrag = Path::new(&shell::expand("%SystemRoot%"))
+        .join("System32")
+        .join("defrag.exe");
+    log::info!("cleanup: optimizing {drive} ({action:?})");
+    let outcome = match process::run(&defrag, &[&drive, "/O", "/H"], OPTIMIZE_LIMIT) {
+        Ok(0) => CleanupOutcome::Done,
+        Ok(code) => CleanupOutcome::Failed {
+            message: format!("defrag ended with {code}"),
+        },
+        Err(process::RunError::Timeout) => CleanupOutcome::Failed {
+            message: "defrag did not finish in time".into(),
+        },
+        Err(process::RunError::Start(error)) => CleanupOutcome::Failed {
+            message: format!("defrag could not start: {error}"),
+        },
+    };
+    if let CleanupOutcome::Failed { message } = &outcome {
+        log::warn!("cleanup: optimizing {drive} failed: {message}");
+    }
+    let record = CleanupRecord {
+        id: new_run_id(started_at),
+        schema: CLEANUP_SCHEMA,
+        free_after: free_bytes(&drive),
+        drive,
+        started_at,
+        finished_at: OffsetDateTime::now_utc(),
+        free_before,
+        items: Vec::new(),
+        optimize: Some(OptimizeResult { action, outcome }),
+    };
+    store.save_cleanup(&record)?;
+    Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_categories_run_in_the_tables_order() {
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let chosen = selection(&ids(&["cache.thumbnails", "temp.user", "temp.user"]));
+        let order: Option<Vec<&str>> = chosen.ok().map(|c| c.iter().map(|c| c.id).collect());
+        assert_eq!(order, Some(vec!["temp.user", "cache.thumbnails"]));
+        assert_eq!(
+            selection(&ids(&["temp.user", r"..\Windows"])).err(),
+            Some(CleanupError::Unknown {
+                id: r"..\Windows".into()
+            })
+        );
+        assert_eq!(selection(&[]).err(), Some(CleanupError::NothingSelected));
+    }
+
+    #[test]
+    fn a_category_is_known_when_one_source_is() {
+        let failed = || Err(UnknownReason::Failed("x".into()));
+        assert_eq!(combine(vec![Ok(5), failed(), Ok(7)]), (Some(12), None));
+        assert_eq!(
+            combine(vec![failed()]),
+            (None, Some(UnknownReason::Failed("x".into())))
+        );
+    }
+
+    #[test]
+    fn the_drive_action_follows_the_media() {
+        assert_eq!(action(Some(Media::Ssd)), DriveAction::Retrim);
+        assert_eq!(action(Some(Media::Hdd)), DriveAction::Defragment);
+        assert_eq!(action(None), DriveAction::Optimize);
+    }
+
+    #[test]
+    fn handlers_are_matched_without_regard_to_case() {
+        let installed: HashSet<String> = ["temporary files".to_owned()].into();
+        let Some(temp) = categories::find("temp.user") else {
+            panic!("temp.user is a category");
+        };
+        assert_eq!(present(temp, &installed), vec!["Temporary Files"]);
+        let Some(shaders) = categories::find("cache.shaders") else {
+            panic!("cache.shaders is a category");
+        };
+        assert!(present(shaders, &installed).is_empty());
+    }
+
+    #[test]
+    fn a_record_reads_back_as_written() {
+        let record = CleanupRecord {
+            id: "0000000000000001".into(),
+            schema: CLEANUP_SCHEMA,
+            drive: "C:".into(),
+            started_at: OffsetDateTime::UNIX_EPOCH,
+            finished_at: OffsetDateTime::UNIX_EPOCH,
+            free_before: Some(10),
+            free_after: Some(30),
+            items: vec![CleanupItemResult {
+                id: "temp.user".into(),
+                estimate_bytes: Some(20),
+                skipped_files: 1,
+                outcome: CleanupOutcome::Failed {
+                    message: "in use".into(),
+                },
+            }],
+            optimize: Some(OptimizeResult {
+                action: DriveAction::Retrim,
+                outcome: CleanupOutcome::Done,
+            }),
+        };
+        let text = serde_json::to_string(&record).ok();
+        let back: Option<CleanupRecord> = text.and_then(|t| serde_json::from_str(&t).ok());
+        assert_eq!(back, Some(record));
+    }
+}

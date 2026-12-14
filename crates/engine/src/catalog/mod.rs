@@ -14,7 +14,7 @@ pub use ops::{OpRead, OpValue, Operation, Target};
 pub use validate::{validate, Build, CatalogError, Released, Rule};
 
 /// Raised whenever a tweak is added, retired or changes its metadata.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The areas in plan order (04 §2: "efter område, derefter id").
 pub const AREAS: [&str; 11] = [

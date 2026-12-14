@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Shell::FOLDERID_ProgramData;
 
+use crate::cleanup::CleanupRecord;
 use crate::planner::Preferences;
 use crate::run::{valid_run_id, Run};
 use crate::sys::{acl, shell, token};
 
 const FOLDER: &str = "OSSI Optimizer";
 const RUNS: &str = "runs";
+const CLEANUPS: &str = "cleanups";
 const PREFERENCES: &str = "preferences.json";
 const LOCK: &str = "apply.lock";
 const UPDATES: &str = "updates";
@@ -197,6 +199,40 @@ impl Store {
     pub fn save_run(&self, run: &Run) -> Result<(), StoreError> {
         let path = self.runs_dir().join(format!("{}.json", run.id));
         write_json(&path, run)
+    }
+
+    fn cleanups_dir(&self) -> PathBuf {
+        self.root.join(CLEANUPS)
+    }
+
+    /// Every cleanup and drive optimization (16 F6), oldest first.
+    pub fn cleanups(&self) -> Result<Vec<CleanupRecord>, StoreError> {
+        let dir = self.cleanups_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io(&dir, "read", error)),
+        };
+        let mut records = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| io(&dir, "read", e))?.path();
+            let valid = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .is_some_and(valid_run_id);
+            if valid {
+                records.push(read_json::<CleanupRecord>(&path)?);
+            }
+        }
+        records.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(records)
+    }
+
+    pub fn save_cleanup(&self, record: &CleanupRecord) -> Result<(), StoreError> {
+        let dir = self.cleanups_dir();
+        fs::create_dir_all(&dir).map_err(|e| io(&dir, "created", e))?;
+        write_json(&dir.join(format!("{}.json", record.id)), record)
     }
 
     pub fn preferences(&self) -> Result<Preferences, StoreError> {

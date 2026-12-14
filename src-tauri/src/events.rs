@@ -27,6 +27,11 @@ pub struct ApplyStartedEvent(pub Run);
 #[tauri_specta(event_name = "apply://progress")]
 pub struct ApplyProgressEvent(pub ApplyProgress);
 
+/// When a cleanup category starts and ends (16 §9).
+#[derive(Debug, Clone, Serialize, Type, Event)]
+#[tauri_specta(event_name = "cleanup://progress")]
+pub struct CleanupProgressEvent(pub ossi_engine::cleanup::CleanupProgress);
+
 /// A second start passed a run id, for example from the one-time task
 /// (08 §6.1). The UI runs the start-up check again.
 #[derive(Debug, Clone, Serialize, Type, Event)]

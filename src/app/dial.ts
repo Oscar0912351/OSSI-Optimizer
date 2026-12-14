@@ -1,11 +1,12 @@
 import type { AccountStatus_Serialize, ItemStatus, MeasureProgress, Owned, Plan_Serialize, RunReport_Serialize, Run_Serialize, ScanResult_Serialize } from "../shared/bindings";
-import { duration, planName } from "../shared/format";
+import { appSize, duration, planName } from "../shared/format";
 import { en } from "../shared/i18n/en";
 import type { DialModel, Seg } from "../shared/ui/Dial";
 import { bucketOf, reportSummary } from "../screens/report/status";
 import { planOutcome } from "../screens/plans/planText";
 import { impactSeg, sortEntries } from "../screens/startup/Startup";
-import type { AutostartState, HistoryState, Page, Screen } from "./store";
+import { cleanupName, freed, isClean, itemSeg, outcomeSeg, selectedBytes } from "../screens/cleanup/Cleanup";
+import type { AutostartState, CleanupState, HistoryState, Page, Screen } from "./store";
 
 /** The scan steps, in the order the engine reports them (02 §8). */
 export const SCAN_STEPS = Object.keys(en.scan.steps) as (keyof typeof en.scan.steps)[];
@@ -139,7 +140,7 @@ function historyDial(history: HistoryState): DialModel {
   if (history.open) return history.open.report ? reportDial(history.open.report) : QUIET;
   const data = history.data;
   if (!data || history.error) return QUIET;
-  if (data.runs.length === 0) {
+  if (data.runs.length === 0 && data.cleanups.length === 0) {
     return { layout: "center", tone: "dark", center: { kind: "message", title: en.history.emptyTitle, meta: en.history.emptyBody }, label: en.history.emptyTitle };
   }
   const owned = Object.values(data.owned).filter((o) => o !== undefined);
@@ -170,6 +171,59 @@ function startupDial(autostart: AutostartState): DialModel {
     segs: [...on, ...sorted.filter((e) => !e.enabled)].map(impactSeg),
     center: { kind: "count", value: String(on.length), unit },
     label: label(String(on.length), unit),
+  };
+}
+
+/** Plan 16: one segment per category that has something to remove; while it runs, one per chosen category. */
+function cleanupDial(cleanup: CleanupState): DialModel {
+  const running = cleanup.running;
+  if (running?.mode === "optimize") {
+    return { layout: "side", tone: "quiet", ticks: { total: 120, lit: 0 }, center: { kind: "message", title: en.cleanup.drive.running }, label: en.cleanup.drive.running };
+  }
+  if (running) {
+    const done = Object.keys(running.outcomes).length;
+    const unit = en.cleanup.running.of(done, running.ids.length);
+    const current = running.ids[running.current];
+    return {
+      layout: "side",
+      tone: "ember",
+      segs: running.ids.map((id, i): Seg => (running.outcomes[id] ? outcomeSeg(running.outcomes[id]) : i === running.current ? "hot" : "dim")),
+      center: { kind: "count", value: String(done), unit },
+      label: label(en.cleanup.running.title, unit),
+      progress: { now: done, max: Math.max(1, running.ids.length), text: current ? en.cleanup.running.now(cleanupName(current)) : unit },
+    };
+  }
+  if (cleanup.result) {
+    const record = cleanup.result;
+    const gained = freed(record);
+    const failed = record.optimize ? record.optimize.outcome.outcome !== "done" : record.items.some((i) => i.outcome.outcome === "failed");
+    if (record.optimize) {
+      const title = failed ? en.cleanup.drive.failed : en.cleanup.drive.done;
+      return { layout: "side", tone: failed ? "red" : "ok", full: failed ? "red" : "ok", center: { kind: "message", icon: failed ? "stop" : "mark", title }, label: title };
+    }
+    const value = gained !== null && gained > 0 ? appSize(gained) : en.common.dash;
+    return {
+      layout: "side",
+      tone: failed ? "red" : "ok",
+      segs: record.items.map((i) => outcomeSeg(i.outcome)),
+      center: { kind: "count", value, unit: en.cleanup.result.freed + " " + record.drive, long: true },
+      label: label(value, en.cleanup.result.freed, record.drive),
+    };
+  }
+  const data = cleanup.data;
+  if (!data) return QUIET;
+  const dirty = data.items.filter((i) => !isClean(i));
+  if (dirty.length === 0) {
+    return { layout: "center", tone: "dark", center: { kind: "message", title: en.cleanup.emptyTitle, meta: en.cleanup.emptyBody }, label: en.cleanup.emptyTitle };
+  }
+  const bytes = selectedBytes(data, cleanup.selected);
+  const value = bytes > 0 ? appSize(bytes) : en.common.dash;
+  return {
+    layout: "side",
+    tone: bytes > 0 ? "ember" : "dark",
+    segs: dirty.map((i) => itemSeg(i, cleanup.selected)),
+    center: { kind: "count", value, unit: en.cleanup.selectedOf, long: true },
+    label: label(value, en.cleanup.selectedOf),
   };
 }
 
@@ -313,6 +367,7 @@ export function dialOf(
     page: Page;
     history: HistoryState;
     autostart: AutostartState;
+    cleanup: CleanupState;
     lastScan: ScanResult_Serialize | null;
     account: AccountStatus_Serialize;
   },
@@ -321,6 +376,7 @@ export function dialOf(
   if (state.page === "account") return accountDial(state.account);
   if (state.page === "history") return historyDial(state.history);
   if (state.page === "startup") return startupDial(state.autostart);
+  if (state.page === "cleanup") return cleanupDial(state.cleanup);
   if (state.page === "pc") return pcDial(state.lastScan);
   if (state.page === "settings") return offDial("dark", en.settings.title);
   return screenDial(state.screen, scanThisPc);
