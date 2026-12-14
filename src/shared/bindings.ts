@@ -104,7 +104,8 @@ export const commands = {
 	autostartStartRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecorderState>("autostart_start_recording", undefined, options),
 	/**
 	 *  What Windows can clean up on the system drive, per category (16).
-	 *  Reads only; can take a minute while Windows measures.
+	 *  Reads only; can take a minute while Windows measures. Each category is
+	 *  sent on `cleanup://scan-progress` as soon as it is measured.
 	 */
 	cleanupScan: (options?: InvokeOptions) => __TAURI_INVOKE<CleanupScan_Serialize>("cleanup_scan", undefined, options),
 	/**
@@ -199,6 +200,7 @@ export const events = {
 	applyProgress: makeEvent<ApplyProgressEvent, ApplyProgressEvent>("apply://progress"),
 	applyStarted: makeEvent<ApplyStartedEvent_Serialize, ApplyStartedEvent_Deserialize>("apply://started"),
 	cleanupProgress: makeEvent<CleanupProgressEvent_Serialize, CleanupProgressEvent_Deserialize>("cleanup://progress"),
+	cleanupScanProgress: makeEvent<CleanupScanProgressEvent_Serialize, CleanupScanProgressEvent_Deserialize>("cleanup://scan-progress"),
 	measureProgress: makeEvent<MeasureProgressEvent, MeasureProgressEvent>("measure://progress"),
 	scanProgress: makeEvent<ScanProgressEvent, ScanProgressEvent>("scan://progress"),
 	updateProgress: makeEvent<UpdateProgressEvent, UpdateProgressEvent>("update://progress"),
@@ -640,6 +642,36 @@ export type CleanupRecord_Serialize = {
 };
 
 export type CleanupScan = CleanupScan_Serialize | CleanupScan_Deserialize;
+
+/**  Sent while a scan runs, once per category as soon as it is measured. */
+export type CleanupScanProgress = CleanupScanProgress_Serialize | CleanupScanProgress_Deserialize;
+
+/**  Each cleanup category as soon as the scan has measured it (16 §9). */
+export type CleanupScanProgressEvent = CleanupScanProgressEvent_Serialize | CleanupScanProgressEvent_Deserialize;
+
+/**  Each cleanup category as soon as the scan has measured it (16 §9). */
+export type CleanupScanProgressEvent_Deserialize = CleanupScanProgress_Deserialize;
+
+/**  Each cleanup category as soon as the scan has measured it (16 §9). */
+export type CleanupScanProgressEvent_Serialize = CleanupScanProgress_Serialize;
+
+/**  Sent while a scan runs, once per category as soon as it is measured. */
+export type CleanupScanProgress_Deserialize = {
+	/**  `None` when the category does not apply on this PC. */
+	item?: CleanupItem_Deserialize | null,
+	/**  Categories measured so far, out of `total`. */
+	done: number,
+	total: number,
+};
+
+/**  Sent while a scan runs, once per category as soon as it is measured. */
+export type CleanupScanProgress_Serialize = {
+	/**  `None` when the category does not apply on this PC. */
+	item: CleanupItem_Serialize | null,
+	/**  Categories measured so far, out of `total`. */
+	done: number,
+	total: number,
+};
 
 export type CleanupScan_Deserialize = {
 	drive: CleanupDrive_Deserialize,

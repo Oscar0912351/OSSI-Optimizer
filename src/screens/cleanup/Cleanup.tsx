@@ -1,6 +1,6 @@
-import { useState } from "react";
-import type { CleanupItem_Serialize, CleanupOutcome, CleanupRecord_Serialize, CleanupScan_Serialize } from "../../shared/bindings";
-import { appSize, clockTime, storageSize } from "../../shared/format";
+import { useEffect, useState } from "react";
+import type { CleanupItem_Serialize, CleanupOutcome, CleanupRecord_Serialize, CleanupScan_Serialize, DriveAction, OptimizeResult } from "../../shared/bindings";
+import { appSize, clockTime, duration, storageSize } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
 import type { Seg } from "../../shared/ui/Dial";
 import { Modal } from "../../shared/ui/Overlay";
@@ -102,20 +102,50 @@ function driveFacts(data: CleanupScan_Serialize): Fact[] {
   return d.free_bytes !== null && d.total_bytes !== null ? [{ text: c.freeOn(d.letter, storageSize(d.free_bytes), storageSize(d.total_bytes)) }] : [];
 }
 
+/** Windows' Optimize Drives gives no progress, so the dial counts the time it has run. */
+function Optimizing({ action, drive }: { action: DriveAction; drive: string | undefined }) {
+  const tickOptimize = useFlow((s) => s.tickOptimize);
+  useEffect(() => {
+    const timer = window.setInterval(tickOptimize, 1000);
+    return () => window.clearInterval(timer);
+  }, [tickOptimize]);
+  return (
+    <Under main>
+      {drive && <Facts facts={[{ text: c.drive.what[action](drive) }]} />}
+      <p className="note" aria-live="polite">
+        {c.drive.runningNote}
+      </p>
+    </Under>
+  );
+}
+
+/** What Optimize drive did; Windows reports nothing about the result beyond its exit code. */
+function Optimized({ record, optimize }: { record: CleanupRecord_Serialize; optimize: OptimizeResult }) {
+  const closeCleanupResult = useFlow((s) => s.closeCleanupResult);
+  const seconds = Math.max(0, Math.round((Date.parse(record.finished_at) - Date.parse(record.started_at)) / 1000));
+  const facts: Fact[] = [
+    ...(Number.isFinite(seconds) ? [{ text: c.drive.took(duration(seconds)) }] : []),
+    ...(record.free_after !== null ? [{ text: c.result.freeNow(storageSize(record.free_after)) }] : []),
+  ];
+  return (
+    <Under main>
+      <Facts facts={facts} />
+      {optimize.outcome.outcome === "failed" ? <p className="flag">{optimize.outcome.message}</p> : <p className="note">{c.drive.notMeasured}</p>}
+      <div className="acts">
+        <button className="cta sm" autoFocus onClick={() => void closeCleanupResult()}>
+          {c.result.done}
+        </button>
+      </div>
+    </Under>
+  );
+}
+
 /** While a cleanup or drive optimization runs: every chosen category with its state. */
 function Running({ state }: { state: CleanupState }) {
   const stopCleanup = useFlow((s) => s.stopCleanup);
   const running = state.running;
   if (!running) return null;
-  if (running.mode === "optimize") {
-    return (
-      <Under main>
-        <p className="note" aria-live="polite">
-          {c.drive.runningNote}
-        </p>
-      </Under>
-    );
-  }
+  if (running.mode === "optimize") return <Optimizing action={running.action} drive={state.data?.drive.letter} />;
   const status = (id: string, index: number) => {
     const outcome = running.outcomes[id];
     if (outcome) return outcome.outcome === "done" ? c.running.done : outcome.outcome === "failed" ? c.running.failed : c.running.cancelled;
@@ -147,25 +177,48 @@ function Running({ state }: { state: CleanupState }) {
   );
 }
 
+/** While Windows measures: every category with something in it, the moment it is measured. */
+function Scanning({ scanning }: { scanning: NonNullable<CleanupState["scanning"]> }) {
+  const s = c.scanning;
+  const found = scanning.found.filter((i) => !isClean(i));
+  return (
+    <>
+      <Under>
+        <Facts facts={[{ text: s.of(scanning.done, scanning.total) }]} />
+      </Under>
+      <Sheet title={s.title} sub={c.loadingNote} busy>
+        <div className="list" aria-live="polite">
+          {found.length === 0 ? (
+            <Loading label={s.nothingYet} />
+          ) : (
+            found.map((item) => (
+              <div className="row one found" key={item.id}>
+                <Dot color={item.cost !== null || item.bytes === null ? "dim" : "ember"} />
+                <span className="t">{cleanupName(item.id)}</span>
+                <span className="tag num">{sizeTag(item)}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
 /** What the last cleanup or drive optimization did (16 §9.5). */
 function Result({ record }: { record: CleanupRecord_Serialize }) {
+  return record.optimize ? <Optimized record={record} optimize={record.optimize} /> : <Cleaned record={record} />;
+}
+
+function Cleaned({ record }: { record: CleanupRecord_Serialize }) {
   const closeCleanupResult = useFlow((s) => s.closeCleanupResult);
   const gained = freed(record);
-  const optimize = record.optimize;
   const problems = record.items.filter((i) => i.outcome.outcome === "failed");
   const stopped = record.items.some((i) => i.outcome.outcome === "cancelled");
   const skipped = record.items.reduce((n, i) => n + i.skipped_files, 0);
-  const title = optimize
-    ? optimize.outcome.outcome === "done"
-      ? c.drive.done
-      : c.drive.failed
-    : stopped
-      ? c.result.stopped
-      : problems.length > 0
-        ? c.result.partly
-        : c.result.title;
+  const title = stopped ? c.result.stopped : problems.length > 0 ? c.result.partly : c.result.title;
   const facts: Fact[] = [
-    ...(gained !== null && gained > 0 && !optimize ? [{ text: c.result.freedFact(appSize(gained)), color: "ok" as const }] : []),
+    ...(gained !== null && gained > 0 ? [{ text: c.result.freedFact(appSize(gained)), color: "ok" as const }] : []),
     ...(record.free_after !== null ? [{ text: c.result.freeNow(storageSize(record.free_after)) }] : []),
   ];
   return (
@@ -178,11 +231,10 @@ function Result({ record }: { record: CleanupRecord_Serialize }) {
           </button>
         </div>
       </Under>
-      <Sheet title={title} sub={optimize ? undefined : c.notPerformance}>
+      <Sheet title={title} sub={c.notPerformance}>
         <div className="list">
-          {optimize?.outcome.outcome === "failed" && <p className="flag">{optimize.outcome.message}</p>}
-          {!optimize && gained === null && <p className="note">{c.result.freedUnknown}</p>}
-          {!optimize && gained !== null && gained < 0 && <p className="note">{c.result.lessFree}</p>}
+          {gained === null && <p className="note">{c.result.freedUnknown}</p>}
+          {gained !== null && gained < 0 && <p className="note">{c.result.lessFree}</p>}
           {skipped > 0 && <p className="note num">{c.result.skipped(skipped)}</p>}
           {record.items.map((item) => (
             <div className="row" key={item.id}>
@@ -243,29 +295,31 @@ export function Cleanup() {
 
   if (state.running) return <Running state={state} />;
   if (state.result) return <Result record={state.result} />;
+  if (state.scanning) return <Scanning scanning={state.scanning} />;
 
   const data = state.data;
-  if (!data) {
+  if (!data && state.error) {
     return (
-      <Sheet title={c.title} busy={!state.error}>
-        {state.error ? (
-          <div className="list">
-            <ErrorFlag
-              error={state.error}
-              action={
-                <button className="link" onClick={() => void loadCleanup()}>
-                  {en.common.retry}
-                </button>
-              }
-            />
-          </div>
-        ) : (
-          <>
-            <Loading label={c.loading} />
-            <p className="note">{c.loadingNote}</p>
-          </>
-        )}
+      <Sheet title={c.title}>
+        <div className="list">
+          <ErrorFlag
+            error={state.error}
+            action={
+              <button className="link" onClick={() => void loadCleanup()}>
+                {en.common.retry}
+              </button>
+            }
+          />
+        </div>
       </Sheet>
+    );
+  }
+  if (!data) {
+    // The dial is the button (07b §10.2); nothing is measured until it is pressed.
+    return (
+      <Under main>
+        <p className="hint wide">{c.idle.hint}</p>
+      </Under>
     );
   }
 

@@ -95,6 +95,13 @@ ul {
     0 24px 60px -24px rgba(0, 0, 0, 0.7);
 }
 
+/* A pill on the dark page gains nothing from the blur, and WebView2 can leave a
+   lighter patch at its edge when a list beside it repaints on hover. */
+.btn.glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* Menus, dialogs and toasts lie over text, so they are nearly opaque. */
 .glass.solid {
   background: linear-gradient(180deg, rgba(46, 43, 44, 0.94), rgba(27, 26, 28, 0.95));

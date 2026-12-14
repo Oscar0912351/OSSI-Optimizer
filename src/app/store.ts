@@ -5,7 +5,10 @@ import {
   type AccountStatus_Serialize,
   type AutostartList_Serialize,
   type CleanupOutcome,
+  type CleanupItem_Serialize,
   type CleanupProgress,
+  type CleanupScanProgress_Serialize,
+  type DriveAction,
   type CleanupRecord_Serialize,
   type CleanupScan_Serialize,
   type ApplyProgress,
@@ -123,10 +126,12 @@ export interface CleanupState {
   data: CleanupScan_Serialize | null;
   error: CommandError | null;
   loading: boolean;
+  /** While a scan runs: each category as soon as Windows has measured it. */
+  scanning: { done: number; total: number; found: CleanupItem_Serialize[] } | null;
   /** Category ids; what the user chose last time, or what costs nothing. */
   selected: string[];
   /** A cleanup or drive optimization runs. */
-  running: { mode: "clean"; ids: string[]; current: number; outcomes: Record<string, CleanupOutcome>; stopping: boolean } | { mode: "optimize" } | null;
+  running: { mode: "clean"; ids: string[]; current: number; outcomes: Record<string, CleanupOutcome>; stopping: boolean } | { mode: "optimize"; action: DriveAction; elapsed: number } | null;
   /** What the last cleanup did, shown until Done. */
   result: CleanupRecord_Serialize | null;
 }
@@ -252,6 +257,9 @@ interface Flow {
   stopCleanup: () => Promise<void>;
   optimizeDrive: () => Promise<void>;
   onCleanupProgress: (progress: CleanupProgress) => void;
+  /** Once a second while the drive is optimized; Windows reports no progress. */
+  tickOptimize: () => void;
+  onCleanupScanProgress: (progress: CleanupScanProgress_Serialize) => void;
   closeCleanupResult: () => Promise<void>;
   openHistoryRun: (id: string) => Promise<void>;
   closeHistoryRun: () => void;
@@ -486,7 +494,7 @@ export const useFlow = create<Flow>((set, get) => {
     tab: "optimize",
     history: { data: null, error: null, open: null },
     autostart: { data: null, error: null, loading: false, pending: [], starting: false },
-    cleanup: { data: null, error: null, loading: false, selected: [], running: null, result: null },
+    cleanup: { data: null, error: null, loading: false, scanning: null, selected: [], running: null, result: null },
     lastScan: null,
     catalog: {},
     overlay: null,
@@ -936,7 +944,6 @@ export const useFlow = create<Flow>((set, get) => {
       set({ tab, overlay: null, accountOpen: false });
       if (tab === "settings") await get().loadExcluded();
       if (tab === "startup") await get().loadAutostart();
-      if (tab === "cleanup" && !get().cleanup.data && !get().cleanup.running) await get().loadCleanup();
       if (tab === "history") {
         set({ history: { ...get().history, open: null } });
         await get().loadHistory();
@@ -997,17 +1004,17 @@ export const useFlow = create<Flow>((set, get) => {
 
     loadCleanup: async () => {
       if (get().cleanup.loading) return;
-      set({ cleanup: { ...get().cleanup, loading: true, error: null } });
+      set({ cleanup: { ...get().cleanup, loading: true, scanning: { done: 0, total: 0, found: [] }, error: null } });
       try {
         const data = await commands.cleanupScan();
         const remembered = readCleanupChoice();
         const offered = new Set(data.items.map((i) => i.id));
         const selected = remembered ? remembered.filter((id) => offered.has(id)) : data.items.filter((i) => i.preselected).map((i) => i.id);
-        set({ cleanup: { ...get().cleanup, data, selected, loading: false } });
+        set({ cleanup: { ...get().cleanup, data, selected, loading: false, scanning: null } });
       } catch (error) {
         const commandError = asCommandError(error);
         console.error("cleanup could not be measured", commandError);
-        set({ cleanup: { ...get().cleanup, error: commandError, loading: false } });
+        set({ cleanup: { ...get().cleanup, error: commandError, loading: false, scanning: null } });
       }
     },
 
@@ -1056,8 +1063,8 @@ export const useFlow = create<Flow>((set, get) => {
 
     optimizeDrive: async () => {
       const state = get().cleanup;
-      if (state.running) return;
-      set({ cleanup: { ...state, running: { mode: "optimize" }, result: null, error: null } });
+      if (state.running || !state.data) return;
+      set({ cleanup: { ...state, running: { mode: "optimize", action: state.data.drive.action, elapsed: 0 }, result: null, error: null } });
       try {
         const result = await commands.cleanupOptimize();
         set({ cleanup: { ...get().cleanup, running: null, result } });
@@ -1068,11 +1075,23 @@ export const useFlow = create<Flow>((set, get) => {
       }
     },
 
+    tickOptimize: () => {
+      const running = get().cleanup.running;
+      if (running?.mode === "optimize") set({ cleanup: { ...get().cleanup, running: { ...running, elapsed: running.elapsed + 1 } } });
+    },
+
     onCleanupProgress: (progress) => {
       const running = get().cleanup.running;
       if (running?.mode !== "clean") return;
       const outcomes = progress.outcome ? { ...running.outcomes, [progress.id]: progress.outcome } : running.outcomes;
       set({ cleanup: { ...get().cleanup, running: { ...running, current: progress.index, outcomes } } });
+    },
+
+    onCleanupScanProgress: (progress) => {
+      const scanning = get().cleanup.scanning;
+      if (!scanning) return;
+      const found = progress.item ? [...scanning.found, progress.item] : scanning.found;
+      set({ cleanup: { ...get().cleanup, scanning: { done: progress.done, total: progress.total, found } } });
     },
 
     closeCleanupResult: async () => {

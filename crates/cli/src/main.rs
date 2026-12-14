@@ -767,7 +767,11 @@ fn run_history(run: Option<&str>, compact: bool) -> ExitCode {
 fn run_cleanup(ids: &[String], optimize: bool, compact: bool) -> ExitCode {
     let _com = ComScope::enter();
     if ids.is_empty() && !optimize {
-        return match cleanup::scan() {
+        return match cleanup::scan(|p| {
+            if let Some(item) = p.item {
+                eprintln!("[{}/{}] {} {:?}", p.done, p.total, item.id, item.bytes);
+            }
+        }) {
             Ok(scan) => print_json(&scan, compact),
             Err(error) => fail(&error, &error, compact),
         };

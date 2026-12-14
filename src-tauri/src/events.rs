@@ -27,6 +27,11 @@ pub struct ApplyStartedEvent(pub Run);
 #[tauri_specta(event_name = "apply://progress")]
 pub struct ApplyProgressEvent(pub ApplyProgress);
 
+/// Each cleanup category as soon as the scan has measured it (16 §9).
+#[derive(Debug, Clone, Serialize, Type, Event)]
+#[tauri_specta(event_name = "cleanup://scan-progress")]
+pub struct CleanupScanProgressEvent(pub ossi_engine::cleanup::CleanupScanProgress);
+
 /// When a cleanup category starts and ends (16 §9).
 #[derive(Debug, Clone, Serialize, Type, Event)]
 #[tauri_specta(event_name = "cleanup://progress")]

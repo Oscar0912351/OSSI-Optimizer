@@ -246,6 +246,10 @@
   color: var(--red);
 }
 
+.stage[data-tone="ok"] .dc .ic {
+  color: var(--ok);
+}
+
 .dc .go {
   font: 600 25px/1.2 var(--ff-ui);
   letter-spacing: -0.025em;

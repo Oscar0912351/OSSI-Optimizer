@@ -3,12 +3,27 @@ import { expect, test, type Page } from "@playwright/test";
 async function openCleanup(page: Page, query = "") {
   await page.goto(`/tests/ui/harness.html${query ? `?${query}` : ""}`);
   await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await page.getByRole("button", { name: /Find clutter/ }).click();
   await expect(page.getByRole("heading", { name: "Cleanup", exact: true })).toBeVisible();
 }
 
 const calls = (page: Page, cmd: string) => page.evaluate((c) => window.__OSSI_TEST__!.calls.filter((call) => call.cmd === c).map((call) => call.args), cmd);
 
 const row = (page: Page, name: string) => page.locator(".sheet .row").filter({ has: page.getByRole("button", { name, exact: true }) });
+
+test("opening the tab measures nothing until the dial is pressed, then shows each find live", async ({ page }) => {
+  await page.goto("/tests/ui/harness.html?cleanupScanMs=150");
+  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await expect(page.getByText(/Nothing is deleted until you choose/)).toBeVisible();
+  expect(await calls(page, "cleanup_scan")).toEqual([]);
+  await page.getByRole("button", { name: /Find clutter/ }).click();
+  await expect(page.getByRole("heading", { name: "Looking for files to clean up" })).toBeVisible();
+  await expect(page.locator(".sheet .row.found").first()).toContainText("Temporary files");
+  await expect(page.locator(".facts")).toContainText(/\d+ of \d+ checked/);
+  await expect(page.locator(".dial")).toContainText("found so far");
+  await expect(page.getByRole("heading", { name: /Safe to remove/ })).toBeVisible();
+  expect((await calls(page, "cleanup_scan")).length).toBe(1);
+});
 
 test("the tab groups what is safe, what has a cost and what is already clean", async ({ page }) => {
   await openCleanup(page);
@@ -59,6 +74,7 @@ test("the choice is remembered on this PC", async ({ page }) => {
   await row(page, "Thumbnails").getByRole("switch").click();
   await page.reload();
   await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await page.getByRole("button", { name: /Find clutter/ }).click();
   await expect(row(page, "Thumbnails").getByRole("switch")).toHaveAttribute("aria-checked", "false");
 });
 
@@ -84,7 +100,10 @@ test("a problem is shown per category", async ({ page }) => {
 test("Optimize drive runs Windows' own tool and says when it is done", async ({ page }) => {
   await openCleanup(page);
   await page.getByRole("button", { name: "Optimize drive (retrim)" }).click();
-  await expect(page.getByRole("heading", { name: "Drive optimized" })).toBeVisible();
+  await expect(page.locator(".dial")).toContainText("Drive optimized");
+  await expect(page.locator(".dial")).toContainText("Retrim on C: · SSD");
+  await expect(page.locator(".facts")).toContainText("Took 1m 0s");
+  await page.getByRole("button", { name: "Done" }).click();
   expect((await calls(page, "cleanup_optimize")).length).toBe(1);
 });
 
@@ -99,6 +118,7 @@ test("errors, a busy data folder and an empty drive", async ({ page }) => {
 
   await page.goto("/tests/ui/harness.html?cleanup=empty");
   await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await page.getByRole("button", { name: /Find clutter/ }).click();
   await expect(page.locator(".dial")).toContainText("Nothing to clean up");
 });
 

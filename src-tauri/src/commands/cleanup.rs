@@ -6,17 +6,22 @@ use tauri_specta::Event;
 
 use super::{blocking, logged};
 use crate::error::CommandError;
-use crate::events::CleanupProgressEvent;
+use crate::events::{CleanupProgressEvent, CleanupScanProgressEvent};
 use crate::state::AppState;
 
 /// What Windows can clean up on the system drive, per category (16).
-/// Reads only; can take a minute while Windows measures.
+/// Reads only; can take a minute while Windows measures. Each category is
+/// sent on `cleanup://scan-progress` as soon as it is measured.
 #[tauri::command]
 #[specta::specta]
 pub async fn cleanup_scan(app: AppHandle) -> Result<CleanupScan, CommandError> {
-    let result = blocking(app, |_, _| {
+    let result = blocking(app, |app, _| {
         let _com = ComScope::enter();
-        Ok(cleanup::scan()?)
+        Ok(cleanup::scan(|progress| {
+            if let Err(error) = CleanupScanProgressEvent(progress).emit(app) {
+                log::warn!("cleanup: scan progress could not be sent: {error}");
+            }
+        })?)
     })
     .await;
     logged("cleanup_scan", result)

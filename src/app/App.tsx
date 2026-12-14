@@ -49,6 +49,7 @@ const KEYS: Record<string, Tab> = { "1": "optimize", "2": "startup", "3": "clean
 const MOVE_MS = 460;
 
 const scanThisPc = () => void useFlow.getState().scanThisPc();
+const scanCleanup = () => void useFlow.getState().loadCleanup();
 
 export function App() {
   const screen = useFlow((s) => s.screen);
@@ -67,7 +68,7 @@ export function App() {
   const still = (screen.name === "measuring" || screen.name === "after") && screen.issue === null;
   const page: Page = busy ? "optimize" : cleaning ? "cleanup" : accountOpen ? "account" : tab;
   const dial = useMemo(
-    () => dialOf({ screen, page, history, autostart, cleanup, lastScan, account }, scanThisPc),
+    () => dialOf({ screen, page, history, autostart, cleanup, lastScan, account }, scanThisPc, scanCleanup),
     [screen, page, history, autostart, cleanup, lastScan, account],
   );
 
@@ -92,6 +93,7 @@ export function App() {
       events.applyStarted.listen((e) => flow.onApplyStarted(e.payload)),
       events.applyProgress.listen((e) => flow.onApplyProgress(e.payload)),
       events.cleanupProgress.listen((e) => flow.onCleanupProgress(e.payload)),
+      events.cleanupScanProgress.listen((e) => flow.onCleanupScanProgress(e.payload)),
       events.appResume.listen(() => void flow.boot()),
       events.appCloseRequested.listen(() => flow.setCloseRequested(true)),
       events.accountChanged.listen((e) => flow.onAccountChanged(e.payload.status, e.payload.notice)),

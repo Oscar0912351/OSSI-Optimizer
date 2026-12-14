@@ -13,7 +13,7 @@ mod own;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -146,6 +146,17 @@ pub struct CleanupRecord {
     /// Empty for a drive optimization.
     pub items: Vec<CleanupItemResult>,
     pub optimize: Option<OptimizeResult>,
+}
+
+/// Sent while a scan runs, once per category as soon as it is measured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct CleanupScanProgress {
+    /// `None` when the category does not apply on this PC.
+    pub item: Option<CleanupItem>,
+    /// Categories measured so far, out of `total`.
+    pub done: u32,
+    pub total: u32,
 }
 
 /// Sent when a category starts and when it ends.
@@ -299,84 +310,135 @@ fn combine(parts: Vec<Result<u64, UnknownReason>>) -> (Option<u64>, Option<Unkno
     }
 }
 
+/// One source of a category: a handler or one of the engine's own folders.
+/// `None` when the source is not on this PC.
+type Part = Option<Result<u64, UnknownReason>>;
+
+fn measure_handler(name: &str, volume: &str) -> Part {
+    match handlers::handle(name, volume, Mode::Measure, Cancel::new()) {
+        Ok(bytes) => Some(Ok(bytes)),
+        Err(HandlerError::Missing) => None,
+        Err(HandlerError::Cancelled) => Some(Err(UnknownReason::Failed("cancelled".into()))),
+        Err(HandlerError::Failed(message)) => {
+            log::warn!("cleanup: {name} could not be measured: {message}");
+            Some(Err(UnknownReason::Failed(message)))
+        }
+    }
+}
+
+fn measure_root(root: &Path) -> Part {
+    match own::size(root) {
+        Ok(Some(bytes)) => Some(Ok(bytes)),
+        Ok(None) => None,
+        Err(error) => Some(Err(UnknownReason::Failed(format!(
+            "{} could not be read: {error}",
+            root.display()
+        )))),
+    }
+}
+
+/// A category once all its sources have answered; `None` when it does not
+/// apply on this PC.
+fn measured(
+    category: &Category,
+    had_handler: bool,
+    parts: Vec<Result<u64, UnknownReason>>,
+) -> Option<CleanupItem> {
+    if category.extra == Extra::ResetBase {
+        return Some(item(category, None, Some(UnknownReason::NotRecorded)));
+    }
+    if parts.is_empty() {
+        // Windows can have the handler and report nothing (S_FALSE).
+        return had_handler.then(|| item(category, Some(0), None));
+    }
+    let (bytes, unavailable) = combine(parts);
+    Some(item(category, bytes, unavailable))
+}
+
 /// What every category on this PC can free on the system drive. Reads only;
-/// needs elevation for the system handlers.
-pub fn scan() -> Result<CleanupScan, CleanupError> {
+/// needs elevation for the system handlers. `progress` hears of each
+/// category as soon as it is measured, in the order they finish.
+pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan, CleanupError> {
     same_user()?;
     let drive = storage::system_drive()?;
     let volume = format!("{drive}\\");
     let installed = installed();
     let bases = Bases::read();
 
-    // Every handler at once, each on its own thread.
+    // Every source at once, each on its own thread.
     let started = Instant::now();
-    let mut pending = Vec::new();
-    for category in CATEGORIES {
+    let (send, receive) = mpsc::channel::<(usize, Part)>();
+    let mut expected = vec![0usize; CATEGORIES.len()];
+    for (index, category) in CATEGORIES.iter().enumerate() {
+        if category.extra == Extra::ResetBase {
+            continue;
+        }
         for name in present(category, &installed) {
-            let (name_owned, volume) = (name.to_owned(), volume.clone());
-            let receiver = handlers::on_sta(move || {
-                handlers::handle(&name_owned, &volume, Mode::Measure, Cancel::new())
-            });
-            pending.push((category.id, name, receiver));
+            expected[index] += 1;
+            let (send, name, volume) = (send.clone(), name.to_owned(), volume.clone());
+            drop(handlers::on_sta(move || {
+                let _ = send.send((index, measure_handler(&name, &volume)));
+            }));
+        }
+        for root in bases.roots(category) {
+            expected[index] += 1;
+            let send = send.clone();
+            drop(handlers::on_sta(move || {
+                let _ = send.send((index, measure_root(&root)));
+            }));
         }
     }
-    let mut measured: Vec<(&str, Result<u64, UnknownReason>)> = Vec::new();
-    for (id, name, receiver) in pending {
-        let left = SCAN_LIMIT.saturating_sub(started.elapsed());
-        let result = match receiver.recv_timeout(left) {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(HandlerError::Missing)) => continue,
-            Ok(Err(HandlerError::Cancelled)) => Err(UnknownReason::Failed("cancelled".into())),
-            Ok(Err(HandlerError::Failed(message))) => {
-                log::warn!("cleanup: {name} could not be measured: {message}");
-                Err(UnknownReason::Failed(message))
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                log::warn!(
-                    "cleanup: {name} did not answer within {} s",
-                    SCAN_LIMIT.as_secs()
-                );
-                Err(UnknownReason::Failed(format!(
-                    "{name} did not answer in time"
-                )))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(UnknownReason::Failed(format!("{name} stopped")))
-            }
-        };
-        measured.push((id, result));
-    }
+    drop(send);
 
-    let items = CATEGORIES
-        .iter()
-        .filter_map(|category| {
-            let mut parts: Vec<Result<u64, UnknownReason>> = measured
-                .iter()
-                .filter(|(id, _)| *id == category.id)
-                .map(|(_, r)| r.clone())
-                .collect();
-            let had_handler = !present(category, &installed).is_empty();
-            for root in bases.roots(category) {
-                match own::size(&root) {
-                    Ok(Some(bytes)) => parts.push(Ok(bytes)),
-                    Ok(None) => {}
-                    Err(error) => parts.push(Err(UnknownReason::Failed(format!(
-                        "{} could not be read: {error}",
-                        root.display()
-                    )))),
+    let total = CATEGORIES.len() as u32;
+    let mut parts: Vec<Vec<Result<u64, UnknownReason>>> = vec![Vec::new(); CATEGORIES.len()];
+    let mut answered = vec![0usize; CATEGORIES.len()];
+    let mut results: Vec<Option<Option<CleanupItem>>> = vec![None; CATEGORIES.len()];
+    let mut done = 0u32;
+    let mut finish = |index: usize, parts: Vec<Result<u64, UnknownReason>>| {
+        let category = &CATEGORIES[index];
+        let item = measured(category, !present(category, &installed).is_empty(), parts);
+        done += 1;
+        progress(CleanupScanProgress {
+            item: item.clone(),
+            done,
+            total,
+        });
+        results[index] = Some(item);
+    };
+    for (index, _) in expected.iter().enumerate().filter(|(_, e)| **e == 0) {
+        finish(index, Vec::new());
+    }
+    while answered.iter().zip(&expected).any(|(a, e)| a < e) {
+        let left = SCAN_LIMIT.saturating_sub(started.elapsed());
+        match receive.recv_timeout(left) {
+            Ok((index, part)) => {
+                answered[index] += 1;
+                if let Some(part) = part {
+                    parts[index].push(part);
+                }
+                if answered[index] == expected[index] {
+                    finish(index, std::mem::take(&mut parts[index]));
                 }
             }
-            if category.extra == Extra::ResetBase {
-                return Some(item(category, None, Some(UnknownReason::NotRecorded)));
-            }
-            if parts.is_empty() {
-                // Windows can have the handler and report nothing (S_FALSE).
-                return had_handler.then(|| item(category, Some(0), None));
-            }
-            let (bytes, unavailable) = combine(parts);
-            Some(item(category, bytes, unavailable))
-        })
-        .collect();
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    for index in 0..CATEGORIES.len() {
+        if answered[index] < expected[index] {
+            let id = CATEGORIES[index].id;
+            log::warn!(
+                "cleanup: {id} did not answer within {} s",
+                SCAN_LIMIT.as_secs()
+            );
+            let mut late = std::mem::take(&mut parts[index]);
+            late.push(Err(UnknownReason::Failed(format!(
+                "{id} did not answer in time"
+            ))));
+            finish(index, late);
+        }
+    }
+    let items = results.into_iter().flatten().flatten().collect();
 
     let (free, total) = match storage::free_space(&drive) {
         Ok((free, total)) => (Some(free), Some(total)),

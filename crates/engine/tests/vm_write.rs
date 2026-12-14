@@ -483,7 +483,7 @@ fn cleanup_and_drive_optimization_run() {
     }
     let _com = ComScope::enter();
     let store = Store::system().unwrap();
-    let scan = cleanup::scan().unwrap();
+    let scan = cleanup::scan(|_| {}).unwrap();
     assert!(scan.drive.free_bytes.is_some());
     let cache =
         std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join(r"NVIDIA\DXCache");

@@ -1,4 +1,4 @@
-import { Arrow, Mark, Stop } from "./icons";
+import { Arrow, Check, Mark, Stop } from "./icons";
 
 /** What one segment of the ring says (07b §10.1). */
 export type Seg = "ember" | "red" | "ok" | "hot" | "wait" | "dim";
@@ -9,7 +9,7 @@ export type DialCenter =
   | { kind: "count"; label?: string; value: string; unit?: string; long?: boolean }
   /** The dial is the button (start screen). */
   | { kind: "action"; title: string; meta: string; run: () => void }
-  | { kind: "message"; icon?: "stop" | "mark"; title: string; meta?: string };
+  | { kind: "message"; icon?: "stop" | "mark" | "check"; title: string; meta?: string };
 
 export interface DialModel {
   /** In the middle, to the left of the sheet, smaller above a blocking message, or faded out (B54). */
@@ -102,7 +102,7 @@ function Center({ center }: { center: DialCenter }) {
         <div className="dc">
           {center.icon && (
             <span className="ic">
-              {center.icon === "stop" ? <Stop /> : <Mark size={30} />}
+              {center.icon === "stop" ? <Stop /> : center.icon === "check" ? <Check size={30} /> : <Mark size={30} />}
             </span>
           )}
           <div className="go">{center.title}</div>

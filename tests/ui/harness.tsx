@@ -424,9 +424,15 @@ mockIPC(
         found.enabled = enabled;
         return enabled;
       }
-      case "cleanup_scan":
+      case "cleanup_scan": {
         if (cleanupMode === "error") return commandError({ kind: "cleanup", error: { error: "other_user" } });
-        return buildCleanupScan(cleanupMode);
+        const scan = buildCleanupScan(cleanupMode);
+        for (const [n, item] of scan.items.entries()) {
+          await new Promise((r) => setTimeout(r, Number(params.get("cleanupScanMs") ?? 0)));
+          await emit("cleanup://scan-progress", { item, done: n + 1, total: scan.items.length });
+        }
+        return scan;
+      }
       case "cleanup_run": {
         const { ids } = args as { ids: string[] };
         if (cleanupMode === "busy") return commandError({ kind: "cleanup", error: { error: "store", store: { error: "busy" } } });

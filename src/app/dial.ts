@@ -175,10 +175,18 @@ function startupDial(autostart: AutostartState): DialModel {
 }
 
 /** Plan 16: one segment per category that has something to remove; while it runs, one per chosen category. */
-function cleanupDial(cleanup: CleanupState): DialModel {
+function cleanupDial(cleanup: CleanupState, scan: () => void): DialModel {
   const running = cleanup.running;
   if (running?.mode === "optimize") {
-    return { layout: "side", tone: "quiet", ticks: { total: 120, lit: 0 }, center: { kind: "message", title: en.cleanup.drive.running }, label: en.cleanup.drive.running };
+    // Windows reports no progress: the marks sweep once a minute and the centre counts the time it has run.
+    const time = duration(running.elapsed);
+    return {
+      layout: "center",
+      tone: "ember",
+      ticks: { total: 120, lit: ((running.elapsed * 2) % 120) + 1 },
+      center: { kind: "count", value: time, unit: en.cleanup.drive.elapsed, label: en.cleanup.drive.running, long: true },
+      label: label(en.cleanup.drive.running, en.cleanup.drive.elapsed, time),
+    };
   }
   if (running) {
     const done = Object.keys(running.outcomes).length;
@@ -199,7 +207,8 @@ function cleanupDial(cleanup: CleanupState): DialModel {
     const failed = record.optimize ? record.optimize.outcome.outcome !== "done" : record.items.some((i) => i.outcome.outcome === "failed");
     if (record.optimize) {
       const title = failed ? en.cleanup.drive.failed : en.cleanup.drive.done;
-      return { layout: "side", tone: failed ? "red" : "ok", full: failed ? "red" : "ok", center: { kind: "message", icon: failed ? "stop" : "mark", title }, label: title };
+      const meta = en.cleanup.drive.what[record.optimize.action](record.drive);
+      return { layout: "center", tone: failed ? "red" : "ok", full: failed ? "red" : "ok", center: { kind: "message", icon: failed ? "stop" : "check", title, meta }, label: label(title, meta) };
     }
     const value = gained !== null && gained > 0 ? appSize(gained) : en.common.dash;
     return {
@@ -210,7 +219,27 @@ function cleanupDial(cleanup: CleanupState): DialModel {
       label: label(value, en.cleanup.result.freed, record.drive),
     };
   }
+  const scanning = cleanup.scanning;
+  if (scanning) {
+    // Live: each category lights up the moment Windows has measured it; the newest is white.
+    const found = scanning.found.reduce((n, i) => n + (i.bytes ?? 0), 0);
+    const value = found > 0 ? appSize(found) : en.common.dash;
+    const lit = scanning.found.map((i, n): Seg => (n === scanning.found.length - 1 ? "hot" : (i.bytes ?? 0) > 0 ? "ember" : "dim"));
+    const checked = en.cleanup.scanning.of(scanning.done, scanning.total);
+    return {
+      layout: "side",
+      tone: "ember",
+      segs: [...lit, ...repeat("dim", scanning.total - scanning.done)],
+      center: { kind: "count", value, unit: en.cleanup.scanning.found, long: true },
+      label: label(value, en.cleanup.scanning.found),
+      progress: { now: scanning.done, max: Math.max(1, scanning.total), text: checked },
+    };
+  }
   const data = cleanup.data;
+  if (!data && !cleanup.error) {
+    const idle = en.cleanup.idle;
+    return { layout: "center", tone: "ember", full: "ember", center: { kind: "action", title: idle.cta, meta: idle.meta, run: scan }, label: idle.cta };
+  }
   if (!data) return QUIET;
   const dirty = data.items.filter((i) => !isClean(i));
   if (dirty.length === 0) {
@@ -372,11 +401,12 @@ export function dialOf(
     account: AccountStatus_Serialize;
   },
   scanThisPc: () => void,
+  scanCleanup: () => void,
 ): DialModel {
   if (state.page === "account") return accountDial(state.account);
   if (state.page === "history") return historyDial(state.history);
   if (state.page === "startup") return startupDial(state.autostart);
-  if (state.page === "cleanup") return cleanupDial(state.cleanup);
+  if (state.page === "cleanup") return cleanupDial(state.cleanup, scanCleanup);
   if (state.page === "pc") return pcDial(state.lastScan);
   if (state.page === "settings") return offDial("dark", en.settings.title);
   return screenDial(state.screen, scanThisPc);

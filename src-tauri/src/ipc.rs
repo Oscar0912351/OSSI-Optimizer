@@ -10,8 +10,8 @@ use crate::commands::{
 };
 use crate::events::{
     AccountChangedEvent, ApplyProgressEvent, ApplyStartedEvent, CleanupProgressEvent,
-    CloseRequestedEvent, MeasureProgressEvent, ResumeEvent, ScanProgressEvent, UpdateProgressEvent,
-    UpdateStatusEvent,
+    CleanupScanProgressEvent, CloseRequestedEvent, MeasureProgressEvent, ResumeEvent,
+    ScanProgressEvent, UpdateProgressEvent, UpdateStatusEvent,
 };
 
 pub fn builder() -> Builder<tauri::Wry> {
@@ -75,6 +75,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             ApplyStartedEvent,
             ApplyProgressEvent,
             CleanupProgressEvent,
+            CleanupScanProgressEvent,
             ResumeEvent,
             CloseRequestedEvent,
             AccountChangedEvent,
