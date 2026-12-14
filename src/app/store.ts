@@ -126,6 +126,8 @@ export interface Toast {
   id: number;
   text: string;
   action?: { label: string; run: () => void };
+  /** Something did not happen: shown with a warning mark instead of a check. */
+  failed?: boolean;
 }
 
 interface Flow {
@@ -232,6 +234,7 @@ interface Flow {
   openExternal: (target: External) => Promise<void>;
   setOverlay: (overlay: Overlay | null) => void;
   pushToast: (text: string, action?: Toast["action"]) => void;
+  pushFailure: (text: string) => void;
   dismissToast: (id: number) => void;
   onScanProgress: (progress: ScanProgress) => void;
   onMeasureProgress: (progress: MeasureProgress) => void;
@@ -569,7 +572,7 @@ export const useFlow = create<Flow>((set, get) => {
         await commands.setUiPrefs(prefs);
       } catch (error) {
         console.error("saving the settings failed", asCommandError(error));
-        get().pushToast(en.settings.saveFailed);
+        get().pushFailure(en.settings.saveFailed);
       }
     },
 
@@ -615,7 +618,7 @@ export const useFlow = create<Flow>((set, get) => {
 
     onAccountChanged: (status, notice) => {
       set({ account: status });
-      if (notice === "sign_in_failed") get().pushToast(en.account.signInFailed);
+      if (notice === "sign_in_failed") get().pushFailure(en.account.signInFailed);
       if (notice === "signed_out") get().pushToast(en.account.signedOut);
       if (notice === "signed_out_offline") get().pushToast(en.account.signedOutOffline);
     },
@@ -625,7 +628,7 @@ export const useFlow = create<Flow>((set, get) => {
         set({ account: await commands.signIn(create, provider ?? null) });
       } catch (error) {
         console.error("sign-in failed", asCommandError(error));
-        get().pushToast(en.account.signInFailed);
+        get().pushFailure(en.account.signInFailed);
       }
     },
 
@@ -941,7 +944,7 @@ export const useFlow = create<Flow>((set, get) => {
       } catch (error) {
         console.error("startup app could not be changed", id, asCommandError(error));
         done((data) => data);
-        get().pushToast(en.startup.failed(entry.name));
+        get().pushFailure(en.startup.failed(entry.name));
       }
     },
 
@@ -952,11 +955,13 @@ export const useFlow = create<Flow>((set, get) => {
         const recorder = await commands.autostartStartRecording();
         const now = get().autostart;
         set({ autostart: { ...now, starting: false, data: now.data ? { ...now.data, record: { ...now.data.record, recorder } } : now.data } });
-        get().pushToast(recorder === "running" ? en.startup.record.started : en.startup.record.startFailed);
+        if (recorder === "running") get().pushToast(en.startup.record.started);
+        else if (recorder === "restart_pending") get().pushToast(en.startup.record.turnedOn);
+        else get().pushFailure(en.startup.record.startFailed);
       } catch (error) {
         console.error("the recorder could not be started", asCommandError(error));
         set({ autostart: { ...get().autostart, starting: false } });
-        get().pushToast(en.startup.record.startFailed);
+        get().pushFailure(en.startup.record.startFailed);
       }
     },
 
@@ -1054,13 +1059,14 @@ export const useFlow = create<Flow>((set, get) => {
         await commands.openExternal(target);
       } catch (error) {
         console.error("opening failed", asCommandError(error));
-        get().pushToast(en.toast.openFailed);
+        get().pushFailure(en.toast.openFailed);
       }
     },
 
     setOverlay: (overlay) => set({ overlay }),
 
     pushToast: (text, action) => set({ toasts: [...get().toasts, { id: ++toastId, text, action }].slice(-2) }),
+    pushFailure: (text) => set({ toasts: [...get().toasts, { id: ++toastId, text, failed: true }].slice(-2) }),
 
     dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 

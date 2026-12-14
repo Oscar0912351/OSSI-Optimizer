@@ -3,7 +3,8 @@
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME,
+    WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
@@ -271,6 +272,38 @@ pub(crate) fn subkeys(root: HKEY, path: &str) -> ProbeResult<Option<Vec<String>>
         }
     }
     Ok(Some(names))
+}
+
+/// When a key was last written, as a FILETIME, or `None` when it does not
+/// exist.
+pub(crate) fn last_written(root: HKEY, path: &str) -> ProbeResult<Option<u64>> {
+    let Some(key) = open(root, path)? else {
+        return Ok(None);
+    };
+    let mut written = FILETIME::default();
+    // SAFETY: only the last write time is requested.
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut written),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32(status));
+    }
+    Ok(Some(
+        (u64::from(written.dwHighDateTime) << 32) | u64::from(written.dwLowDateTime),
+    ))
 }
 
 /// Every value of a key with its name, or `None` when the key does not exist.

@@ -1236,7 +1236,17 @@ export type RebootReason =
 /**  The state of the service that records sign-ins. */
 export type RecorderState = "running" | 
 /**  Stopped, but may be started (automatic or manual start). */
-"stopped" | "disabled" | "missing" | "unknown";
+"stopped" | "disabled" | 
+/**
+ *  Its trace session (the DiagLog autologger) is turned off, so it
+ *  stops right after it starts.
+ */
+"trace_off" | 
+/**
+ *  The trace was turned on after Windows started; it records from the
+ *  next restart.
+ */
+"restart_pending" | "missing" | "unknown";
 
 export type ReleaseChange = {
 	kind: ChangeKind,

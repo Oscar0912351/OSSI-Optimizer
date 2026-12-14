@@ -1,6 +1,16 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797253201,
+    "changes": [
+      {
+        "kind": "improved",
+        "text": "The Startup tab shows each app's own icon, and an app you switch off or on now glides to its new group instead of jumping there."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797197001,
     "changes": [
       {

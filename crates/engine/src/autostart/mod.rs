@@ -25,6 +25,7 @@ use crate::sys::registry::{self, RegValue};
 use crate::sys::services::{self, Startup as ServiceStart};
 use crate::sys::wmi::Wmi;
 use crate::sys::{icon, running, shell, token, version};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 use record::{normal, Matcher, Node};
 pub use record::{Impact, SignInImpact};
@@ -32,6 +33,9 @@ pub use record::{Impact, SignInImpact};
 /// The Diagnostic Policy Service writes the sign-in record (and boot event
 /// 100, 06 §7).
 const RECORDER: &str = "DPS";
+/// The trace session the recorder reads. With its autologger off, the
+/// service stops by itself right after it starts.
+const RECORDER_TRACE: &str = r"SYSTEM\CurrentControlSet\Control\WMI\Autologger\DiagLog";
 const PACKAGED: &str = "package";
 /// A record of this sign-in is only expected once it has had time to be
 /// written (90 s after sign-in) and the user has been signed in a while.
@@ -149,6 +153,12 @@ pub enum RecorderState {
     /// Stopped, but may be started (automatic or manual start).
     Stopped,
     Disabled,
+    /// Its trace session (the DiagLog autologger) is turned off, so it
+    /// stops right after it starts.
+    TraceOff,
+    /// The trace was turned on after Windows started; it records from the
+    /// next restart.
+    RestartPending,
     Missing,
     Unknown,
 }
@@ -240,6 +250,50 @@ fn windows_dir() -> String {
 }
 
 fn recorder() -> RecorderState {
+    let state = service_state();
+    if !matches!(state, RecorderState::Stopped | RecorderState::Unknown) {
+        return state;
+    }
+    match registry::read_dword(HKEY_LOCAL_MACHINE, RECORDER_TRACE, "Start") {
+        Ok(Some(0)) => RecorderState::TraceOff,
+        Ok(Some(_)) if trace_turned_on_since_start() => RecorderState::RestartPending,
+        Ok(_) => state,
+        Err(reason) => {
+            log::warn!("autostart: the recorder's trace could not be read: {reason}");
+            state
+        }
+    }
+}
+
+/// An autologger only starts with the kernel, so a trace key written after
+/// the kernel started (Fast Startup keeps it running) waits for a restart.
+fn trace_turned_on_since_start() -> bool {
+    let written = match registry::last_written(HKEY_LOCAL_MACHINE, RECORDER_TRACE) {
+        Ok(Some(written)) => written,
+        Ok(None) => return false,
+        Err(reason) => {
+            log::warn!("autostart: when the recorder's trace changed could not be read: {reason}");
+            return false;
+        }
+    };
+    // SAFETY: no arguments.
+    let ticks = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    written_after_start(written, now_filetime(), ticks)
+}
+
+fn now_filetime() -> u64 {
+    // SAFETY: no arguments.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime)
+}
+
+/// FILETIMEs count 100 ns; the tick count is milliseconds since the kernel
+/// started.
+fn written_after_start(written: u64, now: u64, ticks_ms: u64) -> bool {
+    written > now.saturating_sub(ticks_ms.saturating_mul(10_000))
+}
+
+fn service_state() -> RecorderState {
     match services::startup(RECORDER) {
         Ok(None) => RecorderState::Missing,
         Ok(Some(ServiceStart::Disabled)) => RecorderState::Disabled,
@@ -570,13 +624,39 @@ pub fn set_enabled(store: &Store, id: &str, enabled: bool) -> Result<bool, Autos
     Ok(now)
 }
 
+/// Turns the DiagLog autologger back on (Windows' default), which the
+/// service needs; it records from the next restart.
+fn turn_on_trace() -> Result<RecorderState, AutostartError> {
+    registry::set_value(
+        HKEY_LOCAL_MACHINE,
+        RECORDER_TRACE,
+        "Start",
+        &RegValue::Dword(1),
+    )
+    .map_err(|error| AutostartError::Recorder {
+        message: format!(
+            "the DiagLog trace could not be turned on: {}",
+            error.message()
+        ),
+    })?;
+    if registry::read_dword(HKEY_LOCAL_MACHINE, RECORDER_TRACE, "Start")? != Some(1) {
+        return Err(AutostartError::Recorder {
+            message: "the DiagLog trace did not turn on when read back".into(),
+        });
+    }
+    log::info!("autostart: the DiagLog trace is on; it records from the next restart");
+    Ok(RecorderState::RestartPending)
+}
+
 /// Starts the Diagnostic Policy Service, which records the next sign-in
 /// (15 §10 F2). Its start type is never changed: a disabled service stays
-/// disabled.
+/// disabled. When its trace is off, the trace is turned on instead.
 pub fn start_recording() -> Result<RecorderState, AutostartError> {
     match recorder() {
         RecorderState::Running => return Ok(RecorderState::Running),
         RecorderState::Disabled => return Err(AutostartError::RecorderDisabled),
+        RecorderState::RestartPending => return Ok(RecorderState::RestartPending),
+        RecorderState::TraceOff => return turn_on_trace(),
         RecorderState::Missing => {
             return Err(AutostartError::Recorder {
                 message: "the service is not installed".into(),
@@ -627,6 +707,18 @@ mod tests {
         assert_eq!(parse_id("package:a:b:c"), None);
         assert_eq!(parse_id("Spotify"), None);
         assert_eq!(parse_id("run-user:"), None);
+    }
+
+    #[test]
+    fn the_trace_waits_for_a_restart_only_when_written_since_start() {
+        let now = 134_000_000_000_000_000;
+        let hour_ms = 3_600_000;
+        assert!(written_after_start(now - 10_000_000, now, hour_ms));
+        assert!(!written_after_start(
+            now - 2 * hour_ms * 10_000,
+            now,
+            hour_ms
+        ));
     }
 
     #[test]

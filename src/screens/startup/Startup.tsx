@@ -132,24 +132,24 @@ function RecordFlag({ data }: { data: AutostartList_Serialize }) {
   }
   const recorder = record.recorder;
   if (recorder === "running" && !record.stale && record.newest) return null;
-  const canStart = recorder === "stopped" || recorder === "unknown";
-  const body =
-    recorder === "stopped" || recorder === "unknown"
-      ? s.record.stopped
-      : recorder === "disabled"
-        ? s.record.disabled
-        : recorder === "missing"
-          ? s.record.missing
-          : record.newest
-            ? s.record.old
-            : s.record.started;
+  const canStart = recorder === "stopped" || recorder === "unknown" || recorder === "trace_off";
+  const body = {
+    stopped: s.record.stopped,
+    unknown: s.record.stopped,
+    disabled: s.record.disabled,
+    trace_off: s.record.traceOff,
+    restart_pending: s.record.restartPending,
+    missing: s.record.missing,
+    running: record.newest ? s.record.old : s.record.started,
+  }[recorder];
+  const action = recorder === "trace_off" ? [s.record.turnOn, s.record.turningOn] : [s.record.startRecording, s.record.starting];
   return (
     <div className="flag info">
       <b className="num">{record.newest ? s.record.stale(shortDate(record.newest)) : s.record.none}</b>
       <span>{body}</span>
       {canStart && (
         <button className="link" disabled={starting} onClick={() => void startRecording()}>
-          {starting ? s.record.starting : s.record.startRecording}
+          {starting ? action[1] : action[0]}
         </button>
       )}
     </div>

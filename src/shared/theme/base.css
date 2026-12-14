@@ -1043,6 +1043,10 @@ ul {
   flex: none;
 }
 
+.toast.failed svg {
+  color: var(--ember);
+}
+
 .toast span {
   padding-right: 10px;
 }

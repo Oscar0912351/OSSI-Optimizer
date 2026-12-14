@@ -652,6 +652,12 @@ export const en = {
       starting: "Starting…",
       started: "Windows records your next sign-in.",
       startFailed: "The Diagnostic Policy Service could not be started.",
+      traceOff:
+        "Windows' sign-in trace (DiagLog) is turned off, usually by another optimizer, so the Diagnostic Policy Service stops right after it starts.",
+      turnOn: "Turn on recording",
+      turningOn: "Turning on…",
+      restartPending: "Recording is on. It starts after the next restart.",
+      turnedOn: "Recording is on. It starts after the next restart.",
     },
     otherUser: "OSSI Optimizer runs as another administrator than the one signed in, so it cannot read that user's startup apps.",
     packagedUnavailable: "Store apps could not be read.",

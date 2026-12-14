@@ -18,6 +18,15 @@ export function Check({ size = 14 }: { size?: number }) {
   );
 }
 
+export function Warning({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.2" {...line} strokeWidth="1.6" />
+      <path d="M8 4.9v3.6M8 11.1v.01" {...line} strokeWidth="1.9" />
+    </svg>
+  );
+}
+
 export function Clock() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">

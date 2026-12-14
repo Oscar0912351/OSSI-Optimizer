@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useFlow } from "../../app/store";
-import { Check } from "./icons";
+import { useFlow, type Toast } from "../../app/store";
+import { Check, Warning } from "./icons";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex=\"-1\"])";
 
@@ -98,15 +98,15 @@ export function Modal({
   );
 }
 
-function ToastItem({ id, text, action }: { id: number; text: string; action?: { label: string; run: () => void } }) {
+function ToastItem({ id, text, action, failed }: Toast) {
   const dismiss = useFlow((s) => s.dismissToast);
   useEffect(() => {
     const timer = window.setTimeout(() => dismiss(id), action ? 6000 : 4000);
     return () => window.clearTimeout(timer);
   }, [id, action, dismiss]);
   return (
-    <div className="toast glass solid" role="status">
-      <Check />
+    <div className={failed ? "toast glass solid failed" : "toast glass solid"} role="status">
+      {failed ? <Warning /> : <Check />}
       <span>{text}</span>
       {action && (
         <button
