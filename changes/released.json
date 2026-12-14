@@ -1,6 +1,16 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797282088,
+    "changes": [
+      {
+        "kind": "new",
+        "text": "A new Restore tab lists Windows' restore points and lets you create one with your own name, delete any point, or open System Restore."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797273572,
     "changes": [
       {

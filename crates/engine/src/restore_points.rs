@@ -9,6 +9,8 @@
 //! restore itself (05 §4).
 
 use std::collections::HashMap;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -34,6 +36,10 @@ const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore";
 pub const NAME_MAX: usize = 64;
 /// What Apply's points are called start with this (05 §4).
 const OWN_PREFIX: &str = "OSSI Optimizer";
+/// Windows answers before its list has the change: a new point is listed
+/// once its shadow copy is done, which took tens of seconds on 26H2 (17 §3).
+const SETTLE: Duration = Duration::from_secs(90);
+const SETTLE_STEP: Duration = Duration::from_secs(2);
 
 /// Whether System Protection is on for the system drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +327,29 @@ pub fn list(store: Option<&Store>) -> Result<RestorePointList, RestorePointError
     })
 }
 
+/// Reads the list until `done` holds or `SETTLE` has passed. Returns the
+/// last list read and whether `done` held.
+fn settle(
+    store: &Store,
+    done: impl Fn(&RestorePointList) -> bool,
+) -> Result<(RestorePointList, bool), RestorePointError> {
+    let started = Instant::now();
+    loop {
+        let list = list(Some(store))?;
+        if done(&list) {
+            log::info!(
+                "restore points: the list had the change after {} ms",
+                started.elapsed().as_millis()
+            );
+            return Ok((list, true));
+        }
+        if started.elapsed() >= SETTLE {
+            return Ok((list, false));
+        }
+        thread::sleep(SETTLE_STEP);
+    }
+}
+
 /// Creates a point with the user's name (17 §3). Windows' 24-hour limit
 /// holds: within it the outcome is `Reused`. A new point counts as created
 /// only once the list read back has it.
@@ -330,20 +359,23 @@ pub fn create(store: &Store, name: &str) -> Result<CreatedPoint, RestorePointErr
     let mut windows = WindowsRestorePoints;
     let point = windows.begin(&name);
     windows.end(&point);
-    let list = list(Some(store))?;
-    if point.outcome == RestoreOutcome::Created {
+    let list = if point.outcome == RestoreOutcome::Created {
         let sequence = point.sequence.unwrap_or_default();
-        if !list
-            .points
-            .iter()
-            .any(|p| i64::from(p.sequence) == sequence)
-        {
+        let (list, found) = settle(store, |list| {
+            list.points
+                .iter()
+                .any(|p| i64::from(p.sequence) == sequence)
+        })?;
+        if !found {
             log::warn!("restore points: {sequence} was not in the list read back");
             return Err(RestorePointError::NotVerified {
                 sequence: u32::try_from(sequence).unwrap_or_default(),
             });
         }
-    }
+        list
+    } else {
+        list(Some(store))?
+    };
     log::info!(
         "restore points: create \"{name}\" answered {:?} (sequence {:?}, code {:?})",
         point.outcome,
@@ -369,8 +401,8 @@ pub fn delete(store: &Store, sequence: u32) -> Result<RestorePointList, RestoreP
             code: status.0,
         });
     }
-    let after = list(Some(store))?;
-    if exists(&after) {
+    let (after, gone) = settle(store, |list| !exists(list))?;
+    if !gone {
         log::warn!("restore points: {sequence} is still listed after deleting");
         return Err(RestorePointError::NotVerified { sequence });
     }
