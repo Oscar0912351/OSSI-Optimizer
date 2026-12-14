@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { AutostartEntry_Serialize, AutostartList_Serialize, Impact, KeptReason } from "../../shared/bindings";
 import { appSize, clockTime, shortDate } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
@@ -7,7 +7,11 @@ import { Dot, ErrorFlag, Facts, Group, Loading, Sheet, Switch, Under, type Fact 
 import { useFlow } from "../../app/store";
 
 const s = en.startup;
+const NONE: AutostartEntry_Serialize[] = [];
 const RANK: Record<Impact, number> = { high: 3, medium: 2, low: 1 };
+/** A switched row waits this long in its old group, so the switch is seen to move first. */
+const HOLD_MS = 380;
+const MOVE = { duration: 420, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
 
 /** High impact first, then what uses the most memory now, then by name. */
 export function sortEntries(entries: AutostartEntry_Serialize[]): AutostartEntry_Serialize[] {
@@ -83,6 +87,17 @@ function Details({ entry, live }: { entry: AutostartEntry_Serialize; live: boole
   );
 }
 
+/** The app's own icon, or its initial when Windows has none for it. */
+function AppIcon({ entry }: { entry: AutostartEntry_Serialize }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <span className="lead" aria-hidden="true">
+      <Dot color={impactSeg(entry)} />
+      <span className="ico">{entry.icon && !broken ? <img src={entry.icon} alt="" draggable={false} onError={() => setBroken(true)} /> : <b>{entry.name.match(/[p{L}p{N}]/u)?.[0]?.toUpperCase() ?? "?"}</b>}</span>
+    </span>
+  );
+}
+
 function Row({ entry, live, open, onToggle }: { entry: AutostartEntry_Serialize; live: boolean; open: boolean; onToggle: () => void }) {
   const pending = useFlow((st) => st.autostart.pending.includes(entry.id));
   const setAutostart = useFlow((st) => st.setAutostart);
@@ -90,8 +105,8 @@ function Row({ entry, live, open, onToggle }: { entry: AutostartEntry_Serialize;
   const warn = entry.enabled ? null : warning(entry);
   const level = entry.at_sign_in?.level;
   return (
-    <div className={`row${open ? " open" : ""}${entry.enabled ? "" : " off"}`} aria-busy={pending || undefined}>
-      <Dot color={impactSeg(entry)} />
+    <div className={`row app${open ? " open" : ""}${entry.enabled ? "" : " off"}`} aria-busy={pending || undefined} data-flip={entry.id}>
+      <AppIcon entry={entry} />
       <button className="t" aria-expanded={open} onClick={onToggle}>
         {entry.name}
       </button>
@@ -154,12 +169,72 @@ function facts(data: AutostartList_Serialize): Fact[] {
   ];
 }
 
+/**
+ * The group each row is shown in. A row that just switched stays in its old
+ * group for a moment, then moves (`movingRef` asks the list to animate it).
+ */
+function useGroups(entries: AutostartEntry_Serialize[], movingRef: RefObject<boolean>): (entry: AutostartEntry_Serialize) => boolean {
+  const seen = useRef(new Map<string, boolean>());
+  const timers = useRef<number[]>([]);
+  const [held, setHeld] = useState<Record<string, boolean>>({});
+  useLayoutEffect(() => {
+    const changed = entries.filter((e) => seen.current.get(e.id) === !e.enabled);
+    for (const e of entries) seen.current.set(e.id, e.enabled);
+    if (changed.length === 0) return;
+    const ids = changed.map((e) => e.id);
+    // Switched back while held: it is already in the group it belongs to.
+    setHeld((h) => {
+      const next = { ...h };
+      for (const e of changed) {
+        if (e.id in h) delete next[e.id];
+        else next[e.id] = !e.enabled;
+      }
+      return next;
+    });
+    timers.current.push(
+      window.setTimeout(() => {
+        movingRef.current = true;
+        setHeld((h) => Object.fromEntries(Object.entries(h).filter(([id]) => !ids.includes(id))));
+      }, HOLD_MS),
+    );
+  }, [entries, movingRef]);
+  useLayoutEffect(() => {
+    const pending = timers.current;
+    return () => pending.forEach((t) => window.clearTimeout(t));
+  }, []);
+  return (entry) => held[entry.id] ?? entry.enabled;
+}
+
+/** Rows and group titles glide to their new place when a row changes group (FLIP). */
+function useFlip(listRef: RefObject<HTMLDivElement | null>, movingRef: RefObject<boolean>) {
+  const tops = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const animate = movingRef.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    movingRef.current = false;
+    const next = new Map<string, number>();
+    listRef.current?.querySelectorAll<HTMLElement>("[data-flip]").forEach((item) => {
+      const key = item.dataset.flip ?? "";
+      const before = tops.current.get(key);
+      const top = item.offsetTop;
+      next.set(key, top);
+      if (!animate) return;
+      if (before === undefined) item.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+      else if (before !== top) item.animate([{ transform: `translateY(${before - top}px)`, opacity: 0.7 }, { transform: "none", opacity: 1 }], MOVE);
+    });
+    tops.current = next;
+  });
+}
+
 /** Plan 15: every app that starts at sign-in, what it costs, and a switch. */
 export function Startup() {
   const state = useFlow((st) => st.autostart);
   const loadAutostart = useFlow((st) => st.loadAutostart);
   const [open, setOpen] = useState<string | null>(null);
   const data = state.data;
+  const listRef = useRef<HTMLDivElement>(null);
+  const movingRef = useRef(false);
+  const shownOn = useGroups(data?.entries ?? NONE, movingRef);
+  useFlip(listRef, movingRef);
 
   if (!data) {
     return (
@@ -196,8 +271,8 @@ export function Startup() {
   }
 
   const sorted = sortEntries(data.entries);
-  const on = sorted.filter((e) => e.enabled);
-  const off = sorted.filter((e) => !e.enabled);
+  const on = sorted.filter(shownOn);
+  const off = sorted.filter((e) => !shownOn(e));
   const row = (entry: AutostartEntry_Serialize) => (
     <Row key={entry.id} entry={entry} live={data.live} open={open === entry.id} onToggle={() => setOpen(open === entry.id ? null : entry.id)} />
   );
@@ -208,14 +283,14 @@ export function Startup() {
         <div className="acts">{refresh}</div>
       </Under>
       <Sheet title={s.title} sub={s.sub} busy={state.loading}>
-        <div className="list clip">
+        <div className="list clip" ref={listRef}>
           {state.error && <ErrorFlag error={state.error} />}
           <RecordFlag data={data} />
           {data.packaged_unavailable && <p className="note">{s.packagedUnavailable}</p>}
           {!data.live && <p className="note">{s.liveUnavailable}</p>}
-          {on.length > 0 && <Group title={s.on} note={on.length} />}
+          {on.length > 0 && <Group title={s.on} note={on.length} flip="group:on" />}
           {on.map(row)}
-          {off.length > 0 && <Group title={s.off} note={off.length} />}
+          {off.length > 0 && <Group title={s.off} note={off.length} flip="group:off" />}
           {off.map(row)}
         </div>
         <div className="sf num">{s.footer(clockTime(data.read_at))}</div>

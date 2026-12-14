@@ -702,6 +702,7 @@ export function buildAutostartList(mode: string): AutostartList_Serialize {
     publisher: "Example Corp",
     source: "run_user",
     program: "C:\Program Files\Example\app.exe",
+    icon: null,
     enabled: true,
     by_policy: false,
     all_in: { kind: "turns_off" },

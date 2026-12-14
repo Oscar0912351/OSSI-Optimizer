@@ -5,6 +5,7 @@ pub(crate) mod adlx;
 pub(crate) mod d3dkmt;
 pub(crate) mod devices;
 pub(crate) mod eventlog;
+pub(crate) mod icon;
 pub(crate) mod nvapi;
 pub(crate) mod packages;
 pub(crate) mod pdh;

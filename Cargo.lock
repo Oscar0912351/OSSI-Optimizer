@@ -2641,7 +2641,9 @@ dependencies = [
 name = "ossi-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "log",
+ "png",
  "quick-xml",
  "serde",
  "serde_json",

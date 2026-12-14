@@ -5,6 +5,7 @@
 //! Settings and Task Manager write 1 and 2; so do we.
 
 use windows::core::HSTRING;
+use windows::Foundation::Uri;
 use windows::Management::Deployment::PackageManager;
 use windows::Win32::System::Registry::HKEY_USERS;
 
@@ -41,6 +42,8 @@ pub(crate) struct Task {
     pub(crate) publisher: Option<String>,
     /// Where the package is installed; its processes run from there.
     pub(crate) folder: Option<String>,
+    /// The package's logo file.
+    pub(crate) logo: Option<String>,
 }
 
 pub(crate) fn state(sid: &str, family: &str, task: &str) -> ProbeResult<Option<u32>> {
@@ -65,6 +68,7 @@ struct Package {
     name: String,
     publisher: Option<String>,
     folder: Option<String>,
+    logo: Option<String>,
 }
 
 fn text(value: windows::core::Result<HSTRING>) -> Option<String> {
@@ -72,6 +76,13 @@ fn text(value: windows::core::Result<HSTRING>) -> Option<String> {
         .ok()
         .map(|s| s.to_string())
         .and_then(|s| crate::sys::clean(&s))
+}
+
+/// A `file:///C:/…` URI as a path; Windows resolves the logo's scale.
+fn file_path(uri: &Uri) -> Option<String> {
+    let path = text(Uri::UnescapeComponent(&uri.AbsoluteUri().ok()?))?;
+    let path = path.strip_prefix("file:///")?;
+    Some(path.replace('/', "\\"))
 }
 
 /// The installed package of `family` for `sid`, or `None` when it is gone
@@ -92,6 +103,7 @@ fn package(manager: &PackageManager, sid: &str, family: &str) -> ProbeResult<Opt
         name,
         publisher: text(package.PublisherDisplayName()),
         folder: text(package.InstalledPath()),
+        logo: package.Logo().ok().as_ref().and_then(file_path),
     }))
 }
 
@@ -141,6 +153,7 @@ pub(crate) fn list(sid: &str) -> ProbeResult<Vec<Task>> {
                 name: package.name.clone(),
                 publisher: package.publisher.clone(),
                 folder: package.folder.clone(),
+                logo: package.logo.clone(),
             });
         }
     }

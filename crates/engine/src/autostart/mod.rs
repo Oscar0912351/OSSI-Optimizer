@@ -24,7 +24,7 @@ use crate::store::{Store, StoreError};
 use crate::sys::registry::{self, RegValue};
 use crate::sys::services::{self, Startup as ServiceStart};
 use crate::sys::wmi::Wmi;
-use crate::sys::{running, shell, token, version};
+use crate::sys::{icon, running, shell, token, version};
 
 use record::{normal, Matcher, Node};
 pub use record::{Impact, SignInImpact};
@@ -126,6 +126,9 @@ pub struct AutostartEntry {
     pub source: AutostartSource,
     /// The program it starts, when it could be resolved.
     pub program: Option<String>,
+    /// The app's icon as a `data:image/png` URL; `None` when it has none
+    /// or it could not be read.
+    pub icon: Option<String>,
     pub enabled: bool,
     /// Set by policy; the switch cannot change it.
     pub by_policy: bool,
@@ -357,18 +360,20 @@ fn from_listed(listed: Listed, windows_dir: &str) -> Draft {
             .as_deref()
             .and_then(|p| record::own_folder(p, windows_dir)),
     };
+    let file = listed
+        .program
+        .as_deref()
+        .filter(|p| std::path::Path::new(p).is_file());
     Draft {
         entry: AutostartEntry {
             id: listed.entry.id,
             // Task Manager names an app by its description, not by the
             // value or file name.
-            name: listed
-                .program
-                .as_deref()
-                .filter(|p| std::path::Path::new(p).is_file())
+            name: file
                 .and_then(version::description)
                 .map(|text| short_name(&text))
                 .unwrap_or(listed.entry.name),
+            icon: file.and_then(icon::of_program),
             publisher: listed.entry.publisher,
             source: listed.entry.location.into(),
             program: listed.program,
@@ -397,6 +402,7 @@ fn from_task(task: packaged::Task) -> Draft {
             publisher: task.publisher,
             source: AutostartSource::Packaged,
             program: task.folder,
+            icon: task.logo.as_deref().and_then(icon::of_png_file),
             enabled: packaged::runs(task.state),
             by_policy: packaged::by_policy(task.state),
             all_in: AllIn::Untouched,

@@ -44,9 +44,9 @@ export function Sheet({
 }
 
 /** A heading inside the sheet's list, with a count or a remark. */
-export function Group({ title, note }: { title: string; note?: ReactNode }) {
+export function Group({ title, note, flip }: { title: string; note?: ReactNode; flip?: string }) {
   return (
-    <h2 className="grp">
+    <h2 className="grp" data-flip={flip}>
       {title}
       {note !== undefined && <span className="num">{note}</span>}
     </h2>

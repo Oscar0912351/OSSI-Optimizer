@@ -316,6 +316,11 @@ export type AutostartEntry_Deserialize = {
 	source: AutostartSource,
 	/**  The program it starts, when it could be resolved. */
 	program?: string | null,
+	/**
+	 *  The app's icon as a `data:image/png` URL; `None` when it has none
+	 *  or it could not be read.
+	 */
+	icon?: string | null,
 	enabled: boolean,
 	/**  Set by policy; the switch cannot change it. */
 	by_policy: boolean,
@@ -338,6 +343,11 @@ export type AutostartEntry_Serialize = {
 	source: AutostartSource,
 	/**  The program it starts, when it could be resolved. */
 	program: string | null,
+	/**
+	 *  The app's icon as a `data:image/png` URL; `None` when it has none
+	 *  or it could not be read.
+	 */
+	icon: string | null,
 	enabled: boolean,
 	/**  Set by policy; the switch cannot change it. */
 	by_policy: boolean,
