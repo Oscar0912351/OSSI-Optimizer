@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#060606" />
+    <title>OSSI Optimizer — Tune Windows 11 for your PC</title>
+    <meta name="description" content="Scan your PC, review a custom plan, manage startup apps and clear temporary files. Free, open-source optimization for Windows 11." />
+    <link rel="icon" href="./media/logo.webp" type="image/webp" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body id="overview">
+    <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+      <symbol id="windows" viewBox="0 0 20 20" fill="currentColor">
+        <path d="M1 1h8.3v8.3H1zM10.7 1H19v8.3h-8.3zM1 10.7h8.3V19H1zM10.7 10.7H19V19h-8.3z"/>
+      </symbol>
+      <symbol id="external" viewBox="0 0 20 20">
+        <path d="M5 15 15 5M5 5h10v10"/>
+      </symbol>
+      <symbol id="down" viewBox="0 0 20 20">
+        <path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/>
+      </symbol>
+      <symbol id="expand" viewBox="0 0 20 20">
+        <path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5"/>
+      </symbol>
+    </svg>
+    <header class="wrap">
+      <a class="brand" href="#overview">
+        <img src="./media/logo.webp" width="36" height="36" alt="" />
+        OSSI Optimizer
+      </a>
+      <nav id="nav" aria-label="Main">
+        <a href="#overview">Overview</a>
+        <a href="#features">Features</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="utilities">
+        <a class="source" href="https://github.com/Oscar0912351/optimizer">GitHub <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="pill small" href="#download">Download <svg aria-hidden="true"><use href="#down"/></svg></a>
+        <button class="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 7h16M2 13h16"/></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <h1 id="headline">Windows, tuned<span>.</span></h1>
+        <p>OSSI Optimizer scans your Windows&nbsp;11&nbsp;PC and builds a plan you can review one setting at a time.</p>
+        <div class="actions">
+          <a class="pill primary" href="https://github.com/Oscar0912351/optimizer/releases/latest/download/OSSI-Optimizer-Setup.exe">
+            <svg aria-hidden="true"><use href="#windows"/></svg>Download for Windows
+          </a>
+          <button class="pill watch" data-demo aria-haspopup="dialog">
+            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 3.8Q5 2 6.6 3L17 9.1Q18.4 10 17 10.9L6.6 17Q5 18 5 16.2Z" fill="currentColor" stroke="none"/></svg>
+            Watch demo
+          </button>
+        </div>
+        <div class="stage">
+          <img class="horizon" src="./media/horizon.webp" alt="" fetchpriority="high" />
+          <button class="hero-screen" data-demo aria-label="Play the OSSI Optimizer demo" aria-haspopup="dialog">
+            <img src="./media/idle.webp" width="1960" height="1260" alt="The orange Scan this PC dial in OSSI Optimizer" fetchpriority="high" />
+          </button>
+        </div>
+      </section>
+
+      <section class="wrap features" id="features" aria-labelledby="inside">
+        <div class="feature-list">
+          <h2 id="inside">Inside Optimizer<span>.</span></h2>
+          <button aria-pressed="true" aria-controls="screens">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 5-5"/></svg>
+            <strong>Review your plan</strong>
+            <span>See why a setting fits your PC, what it costs and how to undo it. Leave out anything you want to keep.</span>
+          </button>
+          <button aria-pressed="false" aria-controls="screens">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5a9 9 0 1 0 11 0"/></svg>
+            <strong>Choose what starts</strong>
+            <span>Check which apps use the most CPU and disk at sign-in. Switch off the ones that can wait.</span>
+          </button>
+          <button aria-pressed="false" aria-controls="screens">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="m2 14 3-9q.3-1 2-1h10q1.7 0 2 1l3 9M6 16h.4m3.6 0h.4"/></svg>
+            <strong>Free up space</strong>
+            <span>See how much room temporary files, caches and old logs take up. Pick what Windows can remove.</span>
+          </button>
+        </div>
+        <button id="screens" aria-label="Enlarge the selected app screenshot" aria-haspopup="dialog">
+          <img src="./media/detail.webp" width="1960" height="1260" loading="lazy" alt="The Optimized plan showing the power mode change, its cost and its sources" />
+          <img hidden src="./media/startup.webp" width="1960" height="1260" loading="lazy" alt="Startup apps sorted by their impact at sign-in" />
+          <img hidden src="./media/cleanup.webp" width="1960" height="1260" loading="lazy" alt="Cleanup showing the estimated space for each category" />
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </button>
+      </section>
+
+      <section id="faq" class="wrap faq" aria-labelledby="questions">
+        <h2 id="questions">FAQ<span>.</span></h2>
+        <div>
+          <details>
+            <summary>What do I need to run Optimizer?</summary>
+            <p>Windows 11 24H2 (build 26100) or later on an x64 PC. Optimizer asks for administrator access when it opens.</p>
+          </details>
+          <details>
+            <summary>Does scanning change anything?</summary>
+            <p>The scan only reads your hardware and Windows settings. You can review both plans and deselect individual settings before you apply a plan.</p>
+          </details>
+          <details>
+            <summary>How do Optimized and All in differ?</summary>
+            <p>Optimized keeps security features and Windows functionality intact. All in offers more changes, some of which can reduce security or remove apps. Review the warnings before confirming.</p>
+          </details>
+          <details>
+            <summary>How do I know what changed?</summary>
+            <p>Optimizer reads each setting back from Windows to verify it. The report shows what took effect. Turn on the optional before-and-after measurement to compare idle CPU, memory use and process counts.</p>
+          </details>
+          <details>
+            <summary>Can I undo a change?</summary>
+            <p>Open History to restore one reversible setting or a whole run of reversible changes. Optimizer flags changes it can’t automatically undo before you confirm. Cleanup permanently deletes the files you select.</p>
+          </details>
+          <details>
+            <summary>Is it free? Do I need an account?</summary>
+            <p>Optimizer is free and open source under the MIT license. Choose “Continue as guest” for full access. Scans and reports stay on your PC.</p>
+          </details>
+        </div>
+      </section>
+
+      <section id="download" aria-labelledby="get">
+        <h2 id="get">Get OSSI Optimizer<span>.</span></h2>
+        <p>Windows 11 24H2 or later · x64 · Administrator access</p>
+        <a class="pill primary" href="https://github.com/Oscar0912351/optimizer/releases/latest/download/OSSI-Optimizer-Setup.exe">
+          <svg aria-hidden="true"><use href="#windows"/></svg>Download for Windows
+        </a>
+        <a class="notes" href="https://github.com/Oscar0912351/optimizer/releases/latest">Alpha release notes <svg aria-hidden="true"><use href="#external"/></svg></a>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#overview"><img src="./media/logo.webp" width="30" height="30" alt="" />OSSI Optimizer</a>
+      <a href="https://github.com/Oscar0912351/optimizer">GitHub</a>
+      <a href="https://ossidev.dk/legal/privacy">Privacy</a>
+      <a href="https://ossidev.dk/legal/terms">Terms</a>
+    </footer>
+    <dialog aria-labelledby="viewer-title">
+      <div class="viewer-bar">
+        <span id="viewer-title"></span>
+        <button aria-label="Close preview" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M4 16 16 4"/></svg></button>
+      </div>
+      <video controls playsinline preload="none" poster="./media/idle.webp" src="./media/tour.mp4"
+        aria-label="Silent demo of a read-only scan, a power setting explanation and a cleanup preview"></video>
+      <div class="zoom" hidden><img alt="" /></div>
+      <p role="status" hidden>The video couldn’t play. <a download="OSSI-Optimizer-demo.mp4">Download the demo</a></p>
+    </dialog>
+  </body>
+</html>

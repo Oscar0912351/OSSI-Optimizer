@@ -6,7 +6,8 @@ import { bucketOf, reportSummary } from "../screens/report/status";
 import { planOutcome } from "../screens/plans/planText";
 import { impactSeg, sortEntries } from "../screens/startup/Startup";
 import { cleanupName, freed, isClean, itemSeg, outcomeSeg, selectedBytes } from "../screens/cleanup/Cleanup";
-import type { AutostartState, CleanupState, HistoryState, Page, Screen } from "./store";
+import { pointName, pointSeg } from "../screens/restore/Restore";
+import type { AutostartState, CleanupState, HistoryState, Page, RestoreState, Screen } from "./store";
 
 /** The scan steps, in the order the engine reports them (02 §8). */
 export const SCAN_STEPS = Object.keys(en.scan.steps) as (keyof typeof en.scan.steps)[];
@@ -256,6 +257,27 @@ function cleanupDial(cleanup: CleanupState, scan: () => void): DialModel {
   };
 }
 
+/** Plan 17: one segment per restore point, newest first; OSSI's own are ember. */
+function restoreDial(restore: RestoreState): DialModel {
+  const data = restore.data;
+  if (!data) return QUIET;
+  const r = en.restore;
+  if (data.points.length === 0) {
+    const off = data.protection === "off" || data.protection === "off_by_policy";
+    const title = off ? (data.protection === "off" ? r.off.title(data.drive) : r.off.policy(data.drive)) : r.emptyTitle;
+    return { layout: "center", tone: "dark", center: { kind: "message", title, meta: off ? undefined : r.emptyBody }, label: title };
+  }
+  const n = data.points.length;
+  const newest = data.points[0];
+  return {
+    layout: "side",
+    tone: data.protection === "on" ? "ember" : "dark",
+    segs: data.points.map(pointSeg),
+    center: { kind: "count", value: String(n), unit: r.unit(n) },
+    label: label(String(n), r.unit(n), newest ? pointName(newest) : undefined),
+  };
+}
+
 function pcDial(scan: ScanResult_Serialize | null): DialModel {
   if (!scan) {
     return { layout: "center", tone: "dark", center: { kind: "message", title: en.profile.notScanned, meta: en.profile.notScannedBody }, label: en.profile.notScanned };
@@ -397,6 +419,7 @@ export function dialOf(
     history: HistoryState;
     autostart: AutostartState;
     cleanup: CleanupState;
+    restore: RestoreState;
     lastScan: ScanResult_Serialize | null;
     account: AccountStatus_Serialize;
   },
@@ -407,6 +430,7 @@ export function dialOf(
   if (state.page === "history") return historyDial(state.history);
   if (state.page === "startup") return startupDial(state.autostart);
   if (state.page === "cleanup") return cleanupDial(state.cleanup, scanCleanup);
+  if (state.page === "restore") return restoreDial(state.restore);
   if (state.page === "pc") return pcDial(state.lastScan);
   if (state.page === "settings") return offDial("dark", en.settings.title);
   return screenDial(state.screen, scanThisPc);

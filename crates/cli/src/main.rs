@@ -16,6 +16,7 @@ use ossi_engine::measure::{self, Cancel, Comparison, Measurement, Phase};
 use ossi_engine::ops::{SystemOps, SystemReader, WindowsRestorePoints};
 use ossi_engine::planner::{self, PlanKind, Preferences};
 use ossi_engine::reboot::{self, WindowsMachine, WindowsReopener};
+use ossi_engine::restore_points;
 use ossi_engine::run::{ItemStatus, Run, RunState};
 use ossi_engine::scan::{self, ScanResult};
 use ossi_engine::store::Store;
@@ -153,6 +154,22 @@ enum Command {
         /// Start the Diagnostic Policy Service, which records sign-ins.
         #[arg(long, conflicts_with = "set", requires = "yes")]
         start_recording: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        compact: bool,
+    },
+    /// List Windows' restore points on the system drive, whether System
+    /// Protection is on and the space they use (read-only, 17; needs
+    /// elevation). `--create` and `--delete` write: elevation and `--yes`,
+    /// only in the virtual machine.
+    RestorePoints {
+        /// Create a restore point with this name.
+        #[arg(long, requires = "yes", conflicts_with = "delete")]
+        create: Option<String>,
+        /// Delete the restore point with this sequence number.
+        #[arg(long, requires = "yes")]
+        delete: Option<u32>,
         #[arg(long)]
         yes: bool,
         #[arg(long)]
@@ -823,6 +840,31 @@ fn run_autostart(set: Option<&str>, on: bool, start_recording: bool, compact: bo
     }
 }
 
+fn run_restore_points(create: Option<&str>, delete: Option<u32>, compact: bool) -> ExitCode {
+    let _com = ComScope::enter();
+    if create.is_none() && delete.is_none() {
+        let store = Store::existing().ok().flatten();
+        return match restore_points::list(store.as_ref()) {
+            Ok(list) => print_json(&list, compact),
+            Err(error) => fail(&error, &error, compact),
+        };
+    }
+    let store = match Store::system() {
+        Ok(store) => store,
+        Err(error) => return fail(&error, &error, compact),
+    };
+    if let Some(name) = create {
+        return match restore_points::create(&store, name) {
+            Ok(created) => print_json(&created, compact),
+            Err(error) => fail(&error, &error, compact),
+        };
+    }
+    match restore_points::delete(&store, delete.unwrap_or_default()) {
+        Ok(list) => print_json(&list, compact),
+        Err(error) => fail(&error, &error, compact),
+    }
+}
+
 struct StderrLog {
     level: Level,
 }
@@ -943,6 +985,12 @@ fn main() -> ExitCode {
             yes: _,
             compact,
         } => run_autostart(set.as_deref(), on, start_recording, compact),
+        Command::RestorePoints {
+            create,
+            delete,
+            yes: _,
+            compact,
+        } => run_restore_points(create.as_deref(), delete, compact),
         Command::Cleanup {
             run,
             optimize,

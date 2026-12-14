@@ -509,3 +509,43 @@ fn cleanup_and_drive_optimization_run() {
     let result = optimized.optimize.unwrap();
     assert_eq!(result.outcome, CleanupOutcome::Done);
 }
+
+/// 17 §8: creates a restore point from the tab, finds it in the list and
+/// deletes it again. Within Windows' 24 hours the outcome is `Reused` and
+/// nothing is deleted.
+#[test]
+#[ignore = "writes to Windows; only in the test VM"]
+fn restore_point_create_and_delete() {
+    use ossi_engine::restore_points;
+    use ossi_engine::run::RestoreOutcome;
+    if !in_vm() {
+        eprintln!("skipped: set OSSI_VM=1 in the test VM");
+        return;
+    }
+    let _com = ComScope::enter();
+    let store = ossi_engine::store::Store::system().unwrap();
+    let created = restore_points::create(&store, "OSSI Optimizer · VM test").unwrap();
+    match created.point.outcome {
+        RestoreOutcome::Created => {
+            let sequence = u32::try_from(created.point.sequence.unwrap()).unwrap();
+            let point = created
+                .list
+                .points
+                .iter()
+                .find(|p| p.sequence == sequence)
+                .unwrap();
+            assert!(point.by_ossi, "marked as OSSI's");
+            let after = restore_points::delete(&store, sequence).unwrap();
+            assert!(
+                after.points.iter().all(|p| p.sequence != sequence),
+                "deleted"
+            );
+            assert!(matches!(
+                restore_points::delete(&store, sequence),
+                Err(restore_points::RestorePointError::NotFound { .. })
+            ));
+        }
+        RestoreOutcome::Reused => eprintln!("Windows reused a point from the last 24 hours"),
+        other => panic!("System Protection must be on in the VM: {other:?}"),
+    }
+}

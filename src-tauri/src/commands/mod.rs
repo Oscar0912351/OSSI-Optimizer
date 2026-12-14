@@ -7,6 +7,7 @@ pub mod external;
 pub mod measure;
 pub mod plan;
 pub mod reboot;
+pub mod restore_points;
 pub mod scan;
 pub mod settings;
 pub mod startup;

@@ -22,6 +22,7 @@ import { Scanning } from "../screens/scanning/Scanning";
 import { Settings } from "../screens/settings/Settings";
 import { Cleanup, ConfirmCleanup } from "../screens/cleanup/Cleanup";
 import { Startup } from "../screens/startup/Startup";
+import { ConfirmDeletePoint, CreatePoint, Restore } from "../screens/restore/Restore";
 import { WhatsNewHost } from "../screens/settings/WhatsNew";
 import { Waiting } from "../screens/waiting/Waiting";
 import { dialOf } from "./dial";
@@ -44,7 +45,7 @@ function listenAll(listeners: Promise<() => void>[]) {
 }
 
 /** 07 §4: nothing but the countdown changes while a measurement runs. */
-const KEYS: Record<string, Tab> = { "1": "optimize", "2": "startup", "3": "cleanup", "4": "history", "5": "pc", "6": "settings", ",": "settings" };
+const KEYS: Record<string, Tab> = { "1": "optimize", "2": "startup", "3": "cleanup", "4": "restore", "5": "history", "6": "pc", "7": "settings", ",": "settings" };
 /** A little longer than `--d-move`, so the glide always finishes. */
 const MOVE_MS = 460;
 
@@ -57,6 +58,7 @@ export function App() {
   const history = useFlow((s) => s.history);
   const autostart = useFlow((s) => s.autostart);
   const cleanup = useFlow((s) => s.cleanup);
+  const restore = useFlow((s) => s.restore);
   const lastScan = useFlow((s) => s.lastScan);
   const closeRequested = useFlow((s) => s.closeRequested);
   const openTab = useFlow((s) => s.openTab);
@@ -68,8 +70,8 @@ export function App() {
   const still = (screen.name === "measuring" || screen.name === "after") && screen.issue === null;
   const page: Page = busy ? "optimize" : cleaning ? "cleanup" : accountOpen ? "account" : tab;
   const dial = useMemo(
-    () => dialOf({ screen, page, history, autostart, cleanup, lastScan, account }, scanThisPc, scanCleanup),
-    [screen, page, history, autostart, cleanup, lastScan, account],
+    () => dialOf({ screen, page, history, autostart, cleanup, restore, lastScan, account }, scanThisPc, scanCleanup),
+    [screen, page, history, autostart, cleanup, restore, lastScan, account],
   );
 
   // The dial glides when it changes place, but follows a window resize at once.
@@ -107,11 +109,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    // 07 §6: Ctrl+1 to 6 switch pages, Esc closes what may close.
+    // 07 §6: Ctrl+1 to 7 switch pages, Esc closes what may close.
     const onKey = (event: KeyboardEvent) => {
       const flow = useFlow.getState();
       if (flow.updateNotesOpen) return;
-      if (event.key === "Escape" && flow.overlay && flow.overlay.name !== "undoing") {
+      if (event.key === "Escape" && flow.overlay && flow.overlay.name !== "undoing" && !flow.restore.creating) {
         event.preventDefault();
         flow.setOverlay(null);
         return;
@@ -123,7 +125,7 @@ export function App() {
       }
       const target = event.ctrlKey ? KEYS[event.key] : undefined;
       if (!target) return;
-      if (BUSY.includes(flow.screen.name) || flow.cleanup.running || flow.overlay?.name === "undoing") return;
+      if (BUSY.includes(flow.screen.name) || flow.cleanup.running || flow.restore.creating || flow.overlay?.name === "undoing") return;
       event.preventDefault();
       void flow.openTab(target);
     };
@@ -140,7 +142,7 @@ export function App() {
           <i className="g2" />
         </div>
         <Dial model={dial} />
-        {page === "account" ? <SignIn /> : page === "startup" ? <Startup /> : page === "cleanup" ? <Cleanup /> : page === "history" ? <History /> : page === "pc" ? <ThisPc scan={lastScan} /> : page === "settings" ? <Settings /> : <ScreenView screen={screen} />}
+        {page === "account" ? <SignIn /> : page === "startup" ? <Startup /> : page === "cleanup" ? <Cleanup /> : page === "restore" ? <Restore /> : page === "history" ? <History /> : page === "pc" ? <ThisPc scan={lastScan} /> : page === "settings" ? <Settings /> : <ScreenView screen={screen} />}
       </div>
       <OverlayView />
       {page === "settings" && !closeRequested && <WhatsNewHost />}
@@ -189,6 +191,10 @@ function OverlayView() {
       return screen.name === "plan_ready" ? <ConfirmAllIn plans={screen.plans} onClose={() => setOverlay(null)} /> : null;
     case "confirm_cleanup":
       return <ConfirmCleanup onClose={() => setOverlay(null)} />;
+    case "create_point":
+      return <CreatePoint onClose={() => setOverlay(null)} />;
+    case "confirm_delete_point":
+      return <ConfirmDeletePoint sequence={overlay.sequence} onClose={() => setOverlay(null)} />;
     case "confirm_undo":
       return <ConfirmUndo overlay={overlay} />;
     case "undoing":

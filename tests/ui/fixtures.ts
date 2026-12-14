@@ -10,6 +10,8 @@ import type {
   OsInfo,
   Phase,
   PlanItem_Serialize,
+  RestorePointList_Serialize,
+  WindowsPoint_Serialize,
   PlanKind,
   Plan_Serialize,
   Plans_Serialize,
@@ -753,6 +755,22 @@ export function buildCleanupScan(mode: string): CleanupScan_Serialize {
   return {
     drive: { letter: "C:", free_bytes: 1_287_358_902_272, total_bytes: 1_999_233_871_872, action: "retrim" },
     items,
+    read_at: "2026-12-14T10:00:00Z",
+  };
+}
+
+/** Plan 17: an OSSI point from a run, a Windows Update point and a checkpoint. */
+export function buildRestorePoints(mode: string): RestorePointList_Serialize {
+  const points: WindowsPoint_Serialize[] = [
+    { sequence: 42, name: "OSSI Optimizer · All in", kind: "settings", created_at: "2026-12-13T21:04:00Z", run: "0000000000000001", by_ossi: true },
+    { sequence: 41, name: "Windows Update", kind: "update", created_at: "2026-12-10T03:12:00Z", run: null, by_ossi: false },
+    { sequence: 40, name: "Scheduled Checkpoint", kind: "checkpoint", created_at: "2026-12-03T09:30:00Z", run: null, by_ossi: false },
+  ];
+  return {
+    drive: "C:",
+    protection: mode === "off" ? "off" : "on",
+    space: mode === "off" ? null : { used_bytes: 3_221_225_472, max_bytes: 21_474_836_480 },
+    points: mode === "empty" ? [] : points,
     read_at: "2026-12-14T10:00:00Z",
   };
 }

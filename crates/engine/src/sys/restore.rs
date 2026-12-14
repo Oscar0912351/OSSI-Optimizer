@@ -3,8 +3,8 @@
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use windows::Win32::Foundation::WIN32_ERROR;
 use windows::Win32::System::Restore::{
-    SRSetRestorePointW, BEGIN_SYSTEM_CHANGE, END_SYSTEM_CHANGE, MODIFY_SETTINGS, RESTOREPOINTINFOW,
-    STATEMGRSTATUS,
+    SRRemoveRestorePoint, SRSetRestorePointW, BEGIN_SYSTEM_CHANGE, END_SYSTEM_CHANGE,
+    MODIFY_SETTINGS, RESTOREPOINTINFOW, STATEMGRSTATUS,
 };
 
 use super::wmi::Wmi;
@@ -42,6 +42,12 @@ pub(crate) fn end(sequence: i64) -> WIN32_ERROR {
     // SAFETY: as above.
     let _ = unsafe { SRSetRestorePointW(&info, &mut status) };
     status.nStatus
+}
+
+/// Deletes one restore point (17 §4). Returns Windows' status.
+pub(crate) fn remove(sequence: u32) -> WIN32_ERROR {
+    // SAFETY: a plain call with a number.
+    WIN32_ERROR(unsafe { SRRemoveRestorePoint(sequence) })
 }
 
 /// The newest restore point: its sequence number and creation time.

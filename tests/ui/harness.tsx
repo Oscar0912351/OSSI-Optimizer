@@ -12,6 +12,7 @@ import {
   ANON_SCAN,
   buildAutostartList,
   buildCleanupScan,
+  buildRestorePoints,
   CATALOG_INFO,
   FOUR_OFFERED_ITEMS,
   OS_INFO,
@@ -104,6 +105,9 @@ const autostartMode = params.get("autostart") ?? "stale";
 const autostart = buildAutostartList(autostartMode);
 let failAutostartSet = params.get("failAutostartSet") === "1";
 const cleanupMode = params.get("cleanup") ?? "ok";
+const restoreMode = params.get("restore") ?? "ok";
+const restore = buildRestorePoints(restoreMode);
+const restoreCreate = params.get("restoreCreate") ?? "created";
 const cleanups: CleanupRecord_Serialize[] = [];
 let cleanupStopped = false;
 
@@ -458,6 +462,25 @@ mockIPC(
         const record = { id: `000000000000000${cleanups.length + 1}`, schema: 1, drive: "C:", started_at: "2026-12-14T10:03:00Z", finished_at: "2026-12-14T10:04:00Z", free_before: 1_290_865_000_000, free_after: 1_290_865_000_000, items: [], optimize: { action: "retrim" as const, outcome: { outcome: "done" as const } } };
         cleanups.unshift(record);
         return record;
+      }
+      case "restore_points_list":
+        if (restoreMode === "error") return commandError({ kind: "restore_point", error: { error: "unreadable", reason: "needs_elevation" } });
+        return structuredClone(restore);
+      case "restore_point_create": {
+        const { name } = args as { name: string };
+        if (restoreCreate === "error") return commandError({ kind: "restore_point", error: { error: "not_verified", sequence: 43 } });
+        if (restoreCreate === "reused") {
+          return { point: { outcome: "reused", sequence: 42, created_at: "2026-12-13T21:04:00Z", code: null, duration_ms: 900 }, list: structuredClone(restore) };
+        }
+        const sequence = (restore.points[0]?.sequence ?? 0) + 1;
+        restore.points.unshift({ sequence, name, kind: "settings", created_at: "2026-12-14T10:05:00Z", run: null, by_ossi: true });
+        return { point: { outcome: "created", sequence, created_at: "2026-12-14T10:05:00Z", code: null, duration_ms: 4200 }, list: structuredClone(restore) };
+      }
+      case "restore_point_delete": {
+        const { sequence } = args as { sequence: number };
+        if (!restore.points.some((p) => p.sequence === sequence)) return commandError({ kind: "restore_point", error: { error: "not_found", sequence } });
+        restore.points = restore.points.filter((p) => p.sequence !== sequence);
+        return structuredClone(restore);
       }
       case "autostart_start_recording":
         autostart.record.recorder = "running";

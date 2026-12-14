@@ -11,6 +11,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:landing": "vite landing",
+    "build:landing": "vite build landing",
     "dev:app": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1",
     "build": "tsc --noEmit && vite build",
     "build:tauri": "node scripts/build-release.mjs",

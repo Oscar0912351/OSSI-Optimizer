@@ -467,7 +467,7 @@ button.dc:focus-visible {
 
 .nav button {
   position: relative;
-  padding: 0 clamp(9px, 5cqw - 36px, 17px);
+  padding: 0 clamp(8px, 5cqw - 46px, 17px);
   height: 30px;
   border-radius: var(--r-pill);
   color: var(--dim);
@@ -551,7 +551,7 @@ button.dc:focus-visible {
 
 .acct {
   height: 30px;
-  max-width: clamp(168px, 40cqw - 192px, 220px);
+  max-width: clamp(104px, 40cqw - 256px, 220px);
   padding: 0 14px;
   border-radius: var(--r-pill);
   display: flex;

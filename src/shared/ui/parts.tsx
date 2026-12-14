@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { AutostartError, CleanupError, CommandError } from "../bindings";
+import type { AutostartError, CleanupError, CommandError, RestorePointError } from "../bindings";
 import { en } from "../i18n/en";
 import type { Seg } from "./Dial";
 
@@ -155,6 +155,21 @@ function cleanupText(error: CleanupError): string {
   }
 }
 
+function restoreText(error: RestorePointError): string {
+  switch (error.error) {
+    case "store":
+      return error.store.error === "busy" ? en.blocked.busy : JSON.stringify(error.store);
+    case "unreadable":
+      return JSON.stringify(error.reason);
+    case "not_verified":
+      return en.restore.notVerified;
+    case "invalid_name":
+      return en.restore.createDialog.invalid;
+    default:
+      return JSON.stringify(error);
+  }
+}
+
 /** The engine's own error text, for support; the title stays plain English. */
 export function errorText(error: CommandError): string {
   switch (error.kind) {
@@ -175,6 +190,8 @@ export function errorText(error: CommandError): string {
       return autostartText(error.error);
     case "cleanup":
       return cleanupText(error.error);
+    case "restore_point":
+      return restoreText(error.error);
     case "scan":
     case "measure":
     case "restart":

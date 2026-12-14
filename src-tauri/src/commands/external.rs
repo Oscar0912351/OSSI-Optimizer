@@ -39,6 +39,10 @@ pub enum External {
     Privacy,
     /// The app's public repository.
     Repository,
+    /// Windows' System Restore wizard (17 §1). The app never restores itself.
+    SystemRestore,
+    /// System Properties > System Protection (17 §1, §5).
+    SystemProtection,
 }
 
 /// Opens a page in the user's browser or a Windows settings page. Goes
@@ -47,6 +51,9 @@ pub enum External {
 #[tauri::command]
 #[specta::specta]
 pub fn open_external(state: State<'_, AppState>, target: External) -> Result<(), CommandError> {
+    if let Some(program) = windows_tool(&target) {
+        return logged("open_external", launch(program));
+    }
     let address = match &target {
         External::WindowsSecurity => Some("windowsdefender://threatsettings".to_owned()),
         External::Source { tweak, index } => state
@@ -60,6 +67,7 @@ pub fn open_external(state: State<'_, AppState>, target: External) -> Result<(),
         External::Terms => Some("https://ossidev.dk/legal/terms".to_owned()),
         External::Privacy => Some("https://ossidev.dk/legal/privacy".to_owned()),
         External::Repository => Some(env!("CARGO_PKG_REPOSITORY").to_owned()),
+        External::SystemRestore | External::SystemProtection => None,
     };
     let result = match address {
         Some(address) => open(&address),
@@ -68,6 +76,27 @@ pub fn open_external(state: State<'_, AppState>, target: External) -> Result<(),
         }),
     };
     logged("open_external", result)
+}
+
+/// Windows' own tools that need administrator rights. They start from the
+/// app, which already runs elevated, so Windows asks no second time.
+fn windows_tool(target: &External) -> Option<&'static str> {
+    match target {
+        External::SystemRestore => Some("rstrui.exe"),
+        External::SystemProtection => Some("SystemPropertiesProtection.exe"),
+        _ => None,
+    }
+}
+
+fn launch(program: &str) -> Result<(), CommandError> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let path = std::path::Path::new(&root).join("System32").join(program);
+    std::process::Command::new(&path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| CommandError::Internal {
+            message: format!("{} could not be started: {error}", path.display()),
+        })
 }
 
 /// Also used for the sign-in page (08 §3.2). Asks the desktop's own shell to

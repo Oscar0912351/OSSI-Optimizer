@@ -121,6 +121,18 @@ export const commands = {
 	/**  Optimizes the system drive with Windows' `defrag /O` (16 §13). */
 	cleanupOptimize: (options?: InvokeOptions) => __TAURI_INVOKE<CleanupRecord_Serialize>("cleanup_optimize", undefined, options),
 	/**
+	 *  Windows' restore points on the system drive, System Protection and the
+	 *  space they use (17). Reads only.
+	 */
+	restorePointsList: (options?: InvokeOptions) => __TAURI_INVOKE<RestorePointList_Serialize>("restore_points_list", undefined, options),
+	/**
+	 *  Creates a restore point with the user's name and returns what Windows
+	 *  did with the list read back (17 §3). Never while another task runs.
+	 */
+	restorePointCreate: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<CreatedPoint_Serialize>("restore_point_create", { name }, options),
+	/**  Deletes any restore point and returns the list read back (17 §4). */
+	restorePointDelete: (sequence: number, options?: InvokeOptions) => __TAURI_INVOKE<RestorePointList_Serialize>("restore_point_delete", { sequence }, options),
+	/**
 	 *  Restarts Windows without forcing programs to close (05 §8.1). Only
 	 *  after the user's click.
 	 */
@@ -697,7 +709,7 @@ export type CloseRequestedEvent = null;
  *  What a command returns when it fails. The engine's own errors keep
  *  their shape, so the UI can tell them apart.
  */
-export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | { kind: "autostart"; error: AutostartError } | { kind: "cleanup"; error: CleanupError } | 
+export type CommandError = { kind: "scan"; error: ScanError } | { kind: "measure"; error: MeasureError } | { kind: "apply"; error: ApplyError } | { kind: "restart"; error: RestartError } | { kind: "autostart"; error: AutostartError } | { kind: "cleanup"; error: CleanupError } | { kind: "restore_point"; error: RestorePointError } | 
 /**  Plans and apply need a scan first. */
 { kind: "no_scan" } | 
 /**  Another scan, apply, undo or confirmation runs. */
@@ -772,6 +784,21 @@ export type CpuInfo = {
 export type CpuVendor = "amd" | "intel" | "other";
 
 export type Created = { type: "registry_key"; hive: Hive; key: string } | { type: "power_scheme"; guid: string };
+
+/**  What creating a point did, and the list read back after it. */
+export type CreatedPoint = CreatedPoint_Serialize | CreatedPoint_Deserialize;
+
+/**  What creating a point did, and the list read back after it. */
+export type CreatedPoint_Deserialize = {
+	point: RestorePoint_Deserialize,
+	list: RestorePointList_Deserialize,
+};
+
+/**  What creating a point did, and the list read back after it. */
+export type CreatedPoint_Serialize = {
+	point: RestorePoint_Serialize,
+	list: RestorePointList_Serialize,
+};
 
 export type DeviceClass = 
 /**
@@ -886,7 +913,11 @@ export type External =
 /**  Central's page for a forgotten password (B55). */
 { target: "forgot_password" } | { target: "terms" } | { target: "privacy" } | 
 /**  The app's public repository. */
-{ target: "repository" };
+{ target: "repository" } | 
+/**  Windows' System Restore wizard (17 §1). The app never restores itself. */
+{ target: "system_restore" } | 
+/**  System Properties > System Protection (17 §1, §5). */
+{ target: "system_protection" };
 
 /**  The readable reasons in 05 §7.3. */
 export type FailReason = "access_denied" | "not_found" | "written_back" | "timeout" | "interrupted" | 
@@ -1432,6 +1463,26 @@ export type Plans_Serialize = {
 
 export type PlatformRole = "desktop" | "mobile" | "workstation" | "slate" | "server" | "other";
 
+/**  What made the point, from `RestorePointType`. */
+export type PointKind = "install" | "uninstall" | "restore" | "checkpoint" | "driver" | "settings" | "cancelled" | "backup" | "update" | "other";
+
+/**  The space the points use on the system drive (`Win32_ShadowStorage`). */
+export type PointSpace = PointSpace_Serialize | PointSpace_Deserialize;
+
+/**  The space the points use on the system drive (`Win32_ShadowStorage`). */
+export type PointSpace_Deserialize = {
+	used_bytes: number,
+	/**  `None`: no limit. */
+	max_bytes?: number | null,
+};
+
+/**  The space the points use on the system drive (`Win32_ShadowStorage`). */
+export type PointSpace_Serialize = {
+	used_bytes: number,
+	/**  `None`: no limit. */
+	max_bytes: number | null,
+};
+
 export type PowerInfo = {
 	source: Probe<PowerSource>,
 	has_battery: Probe<boolean>,
@@ -1594,6 +1645,32 @@ export type RestoreOutcome = "created" |
 "disabled" | "failed";
 
 export type RestorePoint = RestorePoint_Serialize | RestorePoint_Deserialize;
+
+export type RestorePointError = { error: "unreadable"; reason: UnknownReason } | { error: "invalid_name" } | { error: "not_found"; sequence: number } | { error: "remove"; sequence: number; code: number } | { error: "not_verified"; sequence: number } | { error: "store"; store: StoreError };
+
+export type RestorePointList = RestorePointList_Serialize | RestorePointList_Deserialize;
+
+export type RestorePointList_Deserialize = {
+	/**  The system drive, `C:`. */
+	drive: string,
+	protection: SystemProtection,
+	/**  `None` when it could not be read or System Protection has no storage. */
+	space?: PointSpace_Deserialize | null,
+	/**  Newest first. */
+	points: WindowsPoint_Deserialize[],
+	read_at: string,
+};
+
+export type RestorePointList_Serialize = {
+	/**  The system drive, `C:`. */
+	drive: string,
+	protection: SystemProtection,
+	/**  `None` when it could not be read or System Protection has no storage. */
+	space: PointSpace_Serialize | null,
+	/**  Newest first. */
+	points: WindowsPoint_Serialize[],
+	read_at: string,
+};
 
 export type RestorePoint_Deserialize = {
 	outcome: RestoreOutcome,
@@ -2112,6 +2189,13 @@ export type SystemProfile_Serialize = {
 	apps: AppsInfo,
 };
 
+/**  Whether System Protection is on for the system drive. */
+export type SystemProtection = "on" | "off" | 
+/**  Turned off by a group policy (`DisableSR`). */
+"off_by_policy" | 
+/**  Could not be read. */
+"unknown";
+
 /**
  *  Where a read or a change happens, expanded per instance. Shown on the
  *  plan line (04 §3).
@@ -2424,6 +2508,30 @@ export type WhatsNew_Serialize = {
 	to_build_id: number,
 	version: string,
 	releases: ReleaseEntry_Serialize[],
+};
+
+export type WindowsPoint = WindowsPoint_Serialize | WindowsPoint_Deserialize;
+
+export type WindowsPoint_Deserialize = {
+	sequence: number,
+	name: string,
+	kind: PointKind,
+	created_at: string | null,
+	/**  The run that created it before applying (05 §4). */
+	run?: string | null,
+	/**  Created by OSSI Optimizer: before a run, or from this tab. */
+	by_ossi: boolean,
+};
+
+export type WindowsPoint_Serialize = {
+	sequence: number,
+	name: string,
+	kind: PointKind,
+	created_at: string | null,
+	/**  The run that created it before applying (05 §4). */
+	run: string | null,
+	/**  Created by OSSI Optimizer: before a run, or from this tab. */
+	by_ossi: boolean,
 };
 
 /* Tauri Specta runtime */

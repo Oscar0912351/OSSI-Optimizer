@@ -22,6 +22,8 @@ import {
   type Plans_Serialize,
   type Provider,
   type Restart,
+  type RestorePointList_Serialize,
+  type RestorePoint_Serialize,
   type RunReport_Serialize,
   type RunSummary_Serialize,
   type Run_Serialize,
@@ -95,7 +97,7 @@ export type Screen =
   | { name: "report"; os: OsInfo; report: RunReport_Serialize }
   | { name: "failed"; os: OsInfo | null; error: CommandError };
 
-export type Tab = "optimize" | "startup" | "cleanup" | "history" | "pc" | "settings";
+export type Tab = "optimize" | "startup" | "cleanup" | "restore" | "history" | "pc" | "settings";
 /** What the stage shows: a tab, or the sign-in screen over it (plan 11 §1). */
 export type Page = Tab | "account";
 
@@ -121,6 +123,19 @@ export interface AutostartState {
   starting: boolean;
 }
 
+/** The Restore tab (plan 17): Windows' restore points and what is being written. */
+export interface RestoreState {
+  data: RestorePointList_Serialize | null;
+  error: CommandError | null;
+  loading: boolean;
+  /** Windows is creating a point; the dialog stays until it answers. */
+  creating: boolean;
+  /** The point being deleted. */
+  deleting: number | null;
+  /** What the last Create did, shown until the list is read again. */
+  created: RestorePoint_Serialize | null;
+}
+
 /** The Cleanup tab (plan 16). */
 export interface CleanupState {
   data: CleanupScan_Serialize | null;
@@ -140,6 +155,8 @@ export interface CleanupState {
 export type Overlay =
   | { name: "confirm_all_in" }
   | { name: "confirm_cleanup" }
+  | { name: "create_point" }
+  | { name: "confirm_delete_point"; sequence: number }
   | { name: "confirm_undo"; run: string | null; undoable: string[]; irreversible: number }
   | { name: "undoing" }
   | { name: "undo_result"; result: UndoReport_Serialize; run: string | null; single: string | null }
@@ -159,6 +176,7 @@ interface Flow {
   history: HistoryState;
   autostart: AutostartState;
   cleanup: CleanupState;
+  restore: RestoreState;
   /** The newest scan of this session, for the This PC page (07b §10). */
   lastScan: ScanResult_Serialize | null;
   /** What the UI shows about each tweak, from the engine's catalogue. */
@@ -263,6 +281,10 @@ interface Flow {
   tickOptimize: () => void;
   onCleanupScanProgress: (progress: CleanupScanProgress_Serialize) => void;
   closeCleanupResult: () => Promise<void>;
+  loadRestore: () => Promise<void>;
+  /** Read back before it is shown as created (17 §3). */
+  createPoint: (name: string) => Promise<void>;
+  deletePoint: (sequence: number) => Promise<void>;
   openHistoryRun: (id: string) => Promise<void>;
   closeHistoryRun: () => void;
   askUndo: (run: string | null) => Promise<void>;
@@ -497,6 +519,7 @@ export const useFlow = create<Flow>((set, get) => {
     history: { data: null, error: null, open: null },
     autostart: { data: null, error: null, loading: false, pending: [], starting: false },
     cleanup: { data: null, error: null, loading: false, scanning: null, selected: [], running: null, result: null },
+    restore: { data: null, error: null, loading: false, creating: false, deleting: null, created: null },
     lastScan: null,
     catalog: {},
     overlay: null,
@@ -946,6 +969,7 @@ export const useFlow = create<Flow>((set, get) => {
       set({ tab, overlay: null, accountOpen: false });
       if (tab === "settings") await get().loadExcluded();
       if (tab === "startup") await get().loadAutostart();
+      if (tab === "restore") await get().loadRestore();
       if (tab === "history") {
         set({ history: { ...get().history, open: null } });
         await get().loadHistory();
@@ -1108,6 +1132,53 @@ export const useFlow = create<Flow>((set, get) => {
         set({ history: { ...get().history, data, error: null } });
       } catch (error) {
         set({ history: { ...get().history, error: asCommandError(error) } });
+      }
+    },
+
+    loadRestore: async () => {
+      const state = get().restore;
+      if (state.loading || state.creating || state.deleting !== null) return;
+      set({ restore: { ...state, loading: true, error: null, created: null } });
+      try {
+        const data = await commands.restorePointsList();
+        set({ restore: { ...get().restore, data, loading: false } });
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("restore points could not be read", commandError);
+        set({ restore: { ...get().restore, error: commandError, loading: false } });
+      }
+    },
+
+    createPoint: async (name) => {
+      if (get().restore.creating) return;
+      set({ restore: { ...get().restore, creating: true, error: null, created: null } });
+      try {
+        const { point, list } = await commands.restorePointCreate(name);
+        set({ overlay: null, restore: { ...get().restore, data: list, creating: false, created: point } });
+        if (point.outcome === "created") get().pushToast(en.restore.created);
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("restore point could not be created", commandError);
+        set({ overlay: null, restore: { ...get().restore, creating: false, error: commandError } });
+        get().pushFailure(en.restore.createFailed);
+      }
+    },
+
+    deletePoint: async (sequence) => {
+      const state = get().restore;
+      const point = state.data?.points.find((p) => p.sequence === sequence);
+      if (!point || state.deleting !== null) return;
+      const name = point.name || en.restore.unnamed;
+      set({ overlay: null, restore: { ...state, deleting: sequence, error: null, created: null } });
+      try {
+        const data = await commands.restorePointDelete(sequence);
+        set({ restore: { ...get().restore, data, deleting: null } });
+        get().pushToast(en.restore.deleted(name));
+      } catch (error) {
+        const commandError = asCommandError(error);
+        console.error("restore point could not be deleted", sequence, commandError);
+        set({ restore: { ...get().restore, deleting: null, error: commandError } });
+        get().pushFailure(en.restore.deleteFailed(name));
       }
     },
 

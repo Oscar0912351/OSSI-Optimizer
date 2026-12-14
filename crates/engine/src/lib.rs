@@ -16,6 +16,7 @@ pub mod ops;
 pub mod planner;
 pub mod profile;
 pub mod reboot;
+pub mod restore_points;
 pub mod run;
 pub mod scan;
 pub mod startup;

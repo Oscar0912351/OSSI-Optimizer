@@ -91,6 +91,10 @@ pub enum CommandError {
     Cleanup {
         error: ossi_engine::cleanup::CleanupError,
     },
+    #[error("{error}")]
+    RestorePoint {
+        error: ossi_engine::restore_points::RestorePointError,
+    },
     /// Plans and apply need a scan first.
     #[error("scan this PC first")]
     NoScan,
@@ -119,6 +123,12 @@ impl From<ossi_engine::autostart::AutostartError> for CommandError {
 impl From<ossi_engine::cleanup::CleanupError> for CommandError {
     fn from(error: ossi_engine::cleanup::CleanupError) -> Self {
         Self::Cleanup { error }
+    }
+}
+
+impl From<ossi_engine::restore_points::RestorePointError> for CommandError {
+    fn from(error: ossi_engine::restore_points::RestorePointError) -> Self {
+        Self::RestorePoint { error }
     }
 }
 

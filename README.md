@@ -48,6 +48,12 @@ npm run lint
 npm run build
 ```
 
+## Landing page
+
+Run `npm run dev:landing` for the standalone site at `http://127.0.0.1:1432`.
+`npm run build:landing` writes the static site to `landing/dist/`, separate from the desktop build.
+The demo shows the React interface with saved scan data and compressed timing.
+
 ## Layout
 
 | Path | What |
