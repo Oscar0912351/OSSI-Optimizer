@@ -177,8 +177,10 @@ mockIPC(
           return { state: "waiting", os: OS_INFO, run: lastRun };
         }
         return { state: "ready", os: OS_INFO, last: lastRun ? buildRunSummary(lastRun) : null };
-      case "account_status":
-        return { state: "guest" };
+      case "account_status": {
+        const handle = params.get("handle");
+        return handle ? { state: "signed_in", handle, display_name: null, avatar: null, offline: false } : { state: "guest" };
+      }
       case "app_info":
         return { name: "OSSI Optimizer", version: "0.1.0" };
       case "ui_prefs":

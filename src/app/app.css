@@ -425,12 +425,16 @@ button.dc:focus-visible {
   inset: 0 0 auto 0;
   height: 60px;
   z-index: 3;
-  display: flex;
+  /* Center the tabs until either side needs more room. */
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) max-content minmax(max-content, 1fr);
+  column-gap: 24px;
   align-items: center;
-  padding-left: 22px;
 }
 
 .brand {
+  margin-left: 22px;
+  justify-self: start;
   display: flex;
   gap: 9px;
   align-items: center;
@@ -444,10 +448,6 @@ button.dc:focus-visible {
 }
 
 .nav {
-  position: absolute;
-  left: 50%;
-  top: 11px;
-  translate: -50% 0;
   display: flex;
   padding: 4px;
   border-radius: var(--r-pill);
@@ -456,7 +456,7 @@ button.dc:focus-visible {
 
 .nav button {
   position: relative;
-  padding: 0 17px;
+  padding: 0 clamp(9px, 5cqw - 36px, 17px);
   height: 30px;
   border-radius: var(--r-pill);
   color: var(--dim);
@@ -490,7 +490,8 @@ button.dc:focus-visible {
 }
 
 .bar-r {
-  margin-left: auto;
+  grid-column: 3;
+  justify-self: end;
   display: flex;
   align-items: flex-start;
   height: 100%;
@@ -539,7 +540,7 @@ button.dc:focus-visible {
 
 .acct {
   height: 30px;
-  max-width: 220px;
+  max-width: clamp(168px, 40cqw - 192px, 220px);
   padding: 0 14px;
   border-radius: var(--r-pill);
   display: flex;
@@ -668,10 +669,6 @@ button.acct:hover {
 @container (max-width: 999px) {
   .spec {
     display: none;
-  }
-
-  .acct {
-    max-width: 168px;
   }
 
   .seg button {
@@ -1171,16 +1168,6 @@ button.acct:hover {
   }
 }
 
-@container (max-width: 999px) {
-  .nav button {
-    padding: 0 12px;
-  }
-
-  .acct {
-    max-width: 132px;
-  }
-}
-
 .update-dot {
   position: absolute;
   top: 5px;
@@ -1189,12 +1176,6 @@ button.acct:hover {
   height: 6px;
   border-radius: 50%;
   background: var(--ember);
-}
-
-@container (min-width: 1000px) and (max-width: 1140px) {
-  .acct {
-    max-width: 157px;
-  }
 }
 
 .update-row .bar-track {

@@ -1,6 +1,24 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797268676,
+    "changes": [
+      {
+        "kind": "improved",
+        "text": "Cleanup no longer scans as soon as you open the tab. Press the dial to start, and each category appears with its size the moment Windows has measured it."
+      },
+      {
+        "kind": "improved",
+        "text": "Optimize drive now shows how long it has been running and, when it is done, what Windows did, how long it took and how much space is free."
+      },
+      {
+        "kind": "fixed",
+        "text": "Buttons no longer show a lighter patch at their edge while you move the pointer over the list beside them."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797266702,
     "changes": [
       {

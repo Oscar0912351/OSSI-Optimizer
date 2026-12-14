@@ -4,6 +4,36 @@ async function openHarness(page: Page, query = "") {
   await page.goto(`/tests/ui/harness.html${query ? `?${query}` : ""}`);
 }
 
+test("the title bar keeps long account names clear of the tabs and window controls", async ({ page }) => {
+  await openHarness(page, "handle=long_account_name_for_testing");
+  const account = page.locator(".acct");
+  await expect(account).toContainText("@long_account_name_for_testing");
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1120, 1000, 900, 1141, 1440]) {
+    await page.setViewportSize({ width, height: 600 });
+    const bounds = await page.locator(".bar").evaluate((bar) => {
+      const rect = (selector: string) => bar.querySelector(selector)!.getBoundingClientRect();
+      const nav = rect(".nav");
+      return {
+        leftGap: nav.left - rect(".brand").right,
+        rightGap: rect(".acct").left - nav.right,
+        controlsGap: rect(".wcs").left - rect(".acct").right,
+        rightEdge: rect(".wcs").right,
+        center: nav.left + nav.width / 2,
+      };
+    });
+    expect(bounds.leftGap).toBeGreaterThanOrEqual(20);
+    expect(bounds.rightGap).toBeGreaterThanOrEqual(20);
+    expect(bounds.controlsGap).toBeGreaterThanOrEqual(8);
+    expect(bounds.rightEdge).toBe(width);
+    if (width === 1440) expect(bounds.center).toBeCloseTo(width / 2, 0);
+  }
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.getByRole("navigation").getByRole("button", { name: "Settings" }).click();
+  await account.click();
+  await expect(page.getByRole("menu")).toContainText("@long_account_name_for_testing");
+});
+
 async function scan(page: Page) {
   await page.getByRole("button", { name: /Scan this PC/i }).click();
   await expect(page.getByRole("radiogroup")).toBeVisible();
