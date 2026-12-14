@@ -390,6 +390,17 @@ button.dc:focus-visible {
   margin-top: 6px;
 }
 
+.under .last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 16px;
+  margin-top: 12px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
 .ttl {
   font: 600 16px/1.35 var(--ff-ui);
   letter-spacing: -0.015em;
