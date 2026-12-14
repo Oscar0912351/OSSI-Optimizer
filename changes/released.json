@@ -1,6 +1,16 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797254226,
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "When Windows sign-in recording cannot start because its trace was turned off, Startup can turn it back on; it records from the next restart. Failure messages now show a warning mark instead of a check."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797253201,
     "changes": [
       {
