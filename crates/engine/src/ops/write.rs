@@ -565,7 +565,12 @@ impl OpSystem for SystemOps<'_> {
             )
             .map_err(failure),
             Operation::DefenderPreference { name, value } => self.defender(name, *value),
-            Operation::OptionalFeature { name, enabled } => Self::feature(name, *enabled),
+            Operation::OptionalFeature { name, enabled } => {
+                let result = Self::feature(name, *enabled);
+                // The read-back must see the state Windows now reports.
+                self.reader.invalidate();
+                result
+            }
             Operation::StartupEntry { enabled: false } => {
                 let (hive, key, name) = Self::startup_place(target)?;
                 let (root, path) = self.key(hive, &key)?;
@@ -694,7 +699,11 @@ impl OpSystem for SystemOps<'_> {
                 restore_value(HKEY_LOCAL_MACHINE, FILE_SYSTEM, TRIM_VALUE, before)?;
             }
             Operation::DefenderPreference { name, .. } => self.defender(name, bool_of(before)?)?,
-            Operation::OptionalFeature { name, .. } => Self::feature(name, bool_of(before)?)?,
+            Operation::OptionalFeature { name, .. } => {
+                let result = Self::feature(name, bool_of(before)?);
+                self.reader.invalidate();
+                result?;
+            }
             Operation::StartupEntry { .. } => {
                 let (hive, key, name) = Self::startup_place(&snapshot.target)?;
                 let (root, path) = self.key(hive, &key)?;

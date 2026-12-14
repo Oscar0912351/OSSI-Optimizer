@@ -15,6 +15,8 @@
 //!   turned off.
 
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_HIDCLASS, GUID_DEVCLASS_KEYBOARD, GUID_DEVCLASS_MEDIA,
@@ -61,7 +63,18 @@ impl Kept {
     }
 }
 
+/// The service and device lists barely change while the app runs, and
+/// reading them means opening every third-party service's file. Kept briefly,
+/// so a program installed meanwhile is still seen.
+const EXCEPTIONS_TTL: Duration = Duration::from_secs(60);
+
+fn shared() -> &'static Mutex<Option<(Instant, Exceptions)>> {
+    static SHARED: OnceLock<Mutex<Option<(Instant, Exceptions)>>> = OnceLock::new();
+    SHARED.get_or_init(Default::default)
+}
+
 /// What makes an entry one that is never turned off.
+#[derive(Clone)]
 struct Exceptions {
     windows_dir: String,
     security_dirs: Vec<String>,
@@ -146,6 +159,23 @@ fn parent(path: &str) -> Option<String> {
 }
 
 impl Exceptions {
+    /// The list read less than a minute ago, or a fresh one. A freshly
+    /// installed program then shows up within a minute, while opening the
+    /// tab again costs no disk reads.
+    fn shared(wmi: Option<&Wmi>) -> Self {
+        let Ok(mut cache) = shared().lock() else {
+            return Self::read(wmi);
+        };
+        if let Some((at, exceptions)) = cache.as_ref() {
+            if at.elapsed() < EXCEPTIONS_TTL {
+                return exceptions.clone();
+            }
+        }
+        let exceptions = Self::read(wmi);
+        *cache = Some((Instant::now(), exceptions.clone()));
+        exceptions
+    }
+
     fn read(wmi: Option<&Wmi>) -> Self {
         let windows_dir = format!(
             "{}\\",
@@ -495,7 +525,7 @@ pub(crate) fn exists(location: StartupLocation, name: &str, sid: &str) -> ProbeR
 /// Every startup app Windows lists for the interactive user, sorted by id,
 /// with the reason All in never turns it off.
 pub(crate) fn list(user: &InteractiveUser, wmi: Option<&Wmi>) -> ProbeResult<Vec<Listed>> {
-    let exceptions = Exceptions::read(wmi);
+    let exceptions = Exceptions::shared(wmi);
     let source = |location| {
         let (approved_root, approved_key) = approved_key(location, &user.sid);
         Source {

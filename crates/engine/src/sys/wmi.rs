@@ -1,6 +1,9 @@
 //! WMI queries for the sources without a direct API (02 §1): Defender,
 //! Security Center, Device Guard and BitLocker.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use windows::core::{BSTR, PWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoTaskMemFree, CoUninitialize,
@@ -51,16 +54,34 @@ impl Drop for ComScope {
 
 pub(crate) struct Wmi {
     locator: IWbemLocator,
+    /// One connection per namespace, kept for as long as this reader lives.
+    /// `ConnectServer` costs more than the query itself; the connection holds
+    /// no data, so a cached one never shows an old value.
+    services: RefCell<HashMap<String, IWbemServices>>,
 }
 
 impl Wmi {
     pub(crate) fn new() -> ProbeResult<Self> {
         // SAFETY: plain COM activation of the WMI locator.
         let locator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)? };
-        Ok(Self { locator })
+        Ok(Self {
+            locator,
+            services: RefCell::new(HashMap::new()),
+        })
     }
 
     fn connect(&self, namespace: &str) -> ProbeResult<IWbemServices> {
+        if let Some(services) = self.services.borrow().get(namespace) {
+            return Ok(services.clone());
+        }
+        let services = self.open(namespace)?;
+        self.services
+            .borrow_mut()
+            .insert(namespace.to_owned(), services.clone());
+        Ok(services)
+    }
+
+    fn open(&self, namespace: &str) -> ProbeResult<IWbemServices> {
         let empty = BSTR::new();
         // SAFETY: COM calls on a live locator; the proxy blanket lets WMI
         // impersonate the caller, as WMI requires.

@@ -7,13 +7,19 @@ use super::{blocking, logged};
 use crate::error::CommandError;
 
 /// Every app that starts at sign-in, with what Windows recorded it cost and
-/// what it uses now (15). Reads only.
+/// what it uses now (15). Reads only. A list read less than a minute ago is
+/// reused, unless `force` asks for a fresh read.
 #[tauri::command]
 #[specta::specta]
-pub async fn autostart_list(app: AppHandle) -> Result<AutostartList, CommandError> {
-    let result = blocking(app, |_, _| {
+pub async fn autostart_list(app: AppHandle, force: bool) -> Result<AutostartList, CommandError> {
+    let result = blocking(app, move |_, state| {
+        if let Some(list) = state.autostart(force) {
+            log::info!("autostart: {} startup apps, reused", list.entries.len());
+            return Ok(list);
+        }
         let _com = ComScope::enter();
         let list = autostart::list()?;
+        state.set_autostart(list.clone());
         log::info!("autostart: {} startup apps", list.entries.len());
         Ok(list)
     })
@@ -33,7 +39,9 @@ pub async fn autostart_set(
     let result = blocking(app, move |_, state| {
         let _task = state.begin()?;
         let store = Store::system()?;
-        Ok(autostart::set_enabled(&store, &id, enabled)?)
+        let now = autostart::set_enabled(&store, &id, enabled)?;
+        state.forget_autostart();
+        Ok(now)
     })
     .await;
     logged("autostart_set", result)

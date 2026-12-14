@@ -209,7 +209,7 @@ impl<S: OpSystem> Undoer<'_, S> {
                 error: record.error.clone(),
             });
             self.runs[r].undo.push(record);
-            self.store.save_run(&self.runs[r])?;
+            self.store.save_run_quick(&self.runs[r])?;
         }
         let left = owned_by_item(&ownership(&self.runs), r);
         settle(&mut self.runs[r], &left);

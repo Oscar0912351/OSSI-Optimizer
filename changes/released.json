@@ -1,6 +1,16 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1797269082,
+    "changes": [
+      {
+        "kind": "fixed",
+        "text": "The navigation tabs now keep a clear gap from your account in smaller windows, even with a long username."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1797268676,
     "changes": [
       {

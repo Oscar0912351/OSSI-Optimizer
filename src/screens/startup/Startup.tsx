@@ -244,7 +244,7 @@ export function Startup() {
             <ErrorFlag
               error={state.error}
               action={
-                <button className="link" onClick={() => void loadAutostart()}>
+                <button className="link" onClick={() => void loadAutostart(true)}>
                   {en.common.retry}
                 </button>
               }
@@ -258,7 +258,7 @@ export function Startup() {
   }
 
   const refresh = (
-    <button className="btn glass" disabled={state.loading} onClick={() => void loadAutostart()}>
+    <button className="btn glass" disabled={state.loading} onClick={() => void loadAutostart(true)}>
       {s.refresh}
     </button>
   );

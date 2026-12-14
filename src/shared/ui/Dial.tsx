@@ -1,3 +1,5 @@
+import { memo } from "react";
+
 import { Arrow, Check, Mark, Stop } from "./icons";
 
 /** What one segment of the ring says (07b §10.1). */
@@ -47,7 +49,19 @@ function fitted(segs: Seg[]): Seg[] {
   return Array.from({ length: MAX_SEGS }, (_, i) => segs[Math.floor((i * segs.length) / MAX_SEGS)] ?? "dim");
 }
 
-function Ring({ model }: { model: DialModel }) {
+/// Whether two rings draw the same thing. The model object is new on every
+/// render, so comparing it by identity would always redraw the 120 ticks.
+function sameRing(a: DialModel, b: DialModel): boolean {
+  if (a.full !== b.full) return false;
+  const at = a.ticks ?? { total: 120, lit: 0 };
+  const bt = b.ticks ?? { total: 120, lit: 0 };
+  if (at.total !== bt.total || at.lit !== bt.lit) return false;
+  const as = fitted(a.segs ?? []);
+  const bs = fitted(b.segs ?? []);
+  return as.length === bs.length && as.every((seg, i) => seg === bs[i]);
+}
+
+const Ring = memo(function Ring({ model }: { model: DialModel }) {
   const ticks = model.ticks ?? { total: 120, lit: 0 };
   const segs = fitted(model.segs ?? []);
   const step = segs.length > 0 ? 360 / segs.length : 0;
@@ -71,7 +85,7 @@ function Ring({ model }: { model: DialModel }) {
       ))}
     </svg>
   );
-}
+}, (a, b) => sameRing(a.model, b.model));
 
 function Center({ center }: { center: DialCenter }) {
   switch (center.kind) {

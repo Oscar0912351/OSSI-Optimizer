@@ -305,7 +305,7 @@ export function Cleanup() {
           <ErrorFlag
             error={state.error}
             action={
-              <button className="link" onClick={() => void loadCleanup()}>
+              <button className="link" onClick={() => void loadCleanup(true)}>
                 {en.common.retry}
               </button>
             }
@@ -334,7 +334,7 @@ export function Cleanup() {
     </button>
   );
   const rescan = (
-    <button className="link" disabled={state.loading} onClick={() => void loadCleanup()}>
+    <button className="link" disabled={state.loading} onClick={() => void loadCleanup(true)}>
       {c.rescan}
     </button>
   );

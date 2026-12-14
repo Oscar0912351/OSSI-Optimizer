@@ -314,7 +314,9 @@ fn combine(parts: Vec<Result<u64, UnknownReason>>) -> (Option<u64>, Option<Unkno
 /// `None` when the source is not on this PC.
 type Part = Option<Result<u64, UnknownReason>>;
 
+/// Waits for a free slot first: only a few sources read the drive at once.
 fn measure_handler(name: &str, volume: &str) -> Part {
+    let _permit = handlers::permit();
     match handlers::handle(name, volume, Mode::Measure, Cancel::new()) {
         Ok(bytes) => Some(Ok(bytes)),
         Err(HandlerError::Missing) => None,
@@ -327,6 +329,7 @@ fn measure_handler(name: &str, volume: &str) -> Part {
 }
 
 fn measure_root(root: &Path) -> Part {
+    let _permit = handlers::permit();
     match own::size(root) {
         Ok(Some(bytes)) => Some(Ok(bytes)),
         Ok(None) => None,
@@ -463,6 +466,60 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
         started.elapsed().as_millis()
     );
     Ok(scan)
+}
+
+/// Re-measures only the categories that ran, and keeps the rest as they were
+/// read. A cleanup already touched those folders, so reading the whole list
+/// again afterwards would only repeat work the user just paid for.
+/// `read_at` stays the time of the first scan: the kept numbers are from
+/// then, and a later time would overstate them.
+pub fn remeasure(previous: &CleanupScan, ids: &[String]) -> Result<CleanupScan, CleanupError> {
+    let drive = previous.drive.letter.clone();
+    let volume = format!("{drive}\\");
+    let installed = installed();
+    let bases = Bases::read();
+    let measure = |category: &Category| -> Option<CleanupItem> {
+        let names = present(category, &installed);
+        let mut parts = Vec::new();
+        for name in &names {
+            if let Some(part) = measure_handler(name, &volume) {
+                parts.push(part);
+            }
+        }
+        for root in bases.roots(category) {
+            if let Some(part) = measure_root(&root) {
+                parts.push(part);
+            }
+        }
+        measured(category, !names.is_empty(), parts)
+    };
+    let mut items = Vec::with_capacity(previous.items.len());
+    for item in &previous.items {
+        let fresh = ids
+            .iter()
+            .any(|id| id == &item.id)
+            .then(|| categories::find(&item.id).and_then(measure))
+            .flatten();
+        items.push(fresh.unwrap_or_else(|| item.clone()));
+    }
+    let (free, total) = match storage::free_space(&drive) {
+        Ok((free, total)) => (Some(free), Some(total)),
+        Err(reason) => {
+            log::warn!("cleanup: free space on {drive} could not be read: {reason}");
+            (previous.drive.free_bytes, previous.drive.total_bytes)
+        }
+    };
+    log::info!("cleanup: {} categories re-measured", ids.len());
+    Ok(CleanupScan {
+        drive: CleanupDrive {
+            action: action(system_media(&drive)),
+            letter: drive,
+            free_bytes: free,
+            total_bytes: total,
+        },
+        items,
+        read_at: previous.read_at,
+    })
 }
 
 fn item(

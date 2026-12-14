@@ -2,10 +2,14 @@
 //! lock under `%ProgramData%\OSSI Optimizer`. Every file is written
 //! atomically: a temporary file, flushed, then renamed over the old one.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Shell::FOLDERID_ProgramData;
@@ -23,6 +27,33 @@ const LOCK: &str = "apply.lock";
 const UPDATES: &str = "updates";
 /// ERROR_SHARING_VIOLATION: another process holds the lock file.
 const SHARING_VIOLATION: i32 = 32;
+
+/// Folders already checked in this process. A write checks again, because
+/// only a write can be made to land in a folder someone else controls.
+fn checked() -> &'static Mutex<HashSet<PathBuf>> {
+    static CHECKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    CHECKED.get_or_init(Default::default)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs (and cleanups) parsed in this process, keyed by file. A file that did
+/// not change cannot parse differently, so a start-up check, the History tab
+/// and an apply share one parse per run instead of one each.
+struct Parsed {
+    length: u64,
+    modified: Option<SystemTime>,
+    run: Run,
+}
+
+const PARSED_LIMIT: usize = 256;
+
+fn parsed() -> &'static Mutex<HashMap<String, Parsed>> {
+    static PARSED: OnceLock<Mutex<HashMap<String, Parsed>>> = OnceLock::new();
+    PARSED.get_or_init(Default::default)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -97,8 +128,12 @@ impl Store {
             }
             acl::create_private_dir(&root.to_string_lossy())
                 .map_err(|e| io(&root, "created", e))?;
+            lock(checked()).remove(&root);
         }
+        // A write always checks the folder itself.
+        lock(checked()).remove(&root);
         check(&root)?;
+        lock(checked()).insert(root.clone());
         let store = Self { root };
         fs::create_dir_all(store.runs_dir()).map_err(|e| io(&store.runs_dir(), "created", e))?;
         Ok(store)
@@ -111,7 +146,12 @@ impl Store {
         if !root.exists() {
             return Ok(None);
         }
-        check(&root)?;
+        // Reading does not need the check again; only a write can land in a
+        // folder someone else swapped in.
+        if !lock(checked()).contains(&root) {
+            check(&root)?;
+            lock(checked()).insert(root.clone());
+        }
         Ok(Some(Self { root }))
     }
 
@@ -179,7 +219,7 @@ impl Store {
             if !valid_run_id(id) {
                 continue;
             }
-            runs.push(read_json::<Run>(&path)?);
+            runs.push(read_run(&path)?);
         }
         runs.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(runs)
@@ -193,12 +233,20 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        read_json(&path).map(Some)
+        read_run(&path).map(Some)
     }
 
+    /// Writes the run and flushes it to the disk. Used at the states that
+    /// matter: before anything is written, and when the run ends.
     pub fn save_run(&self, run: &Run) -> Result<(), StoreError> {
-        let path = self.runs_dir().join(format!("{}.json", run.id));
-        write_json(&path, run)
+        write_json_to(&run_path(&self.runs_dir(), &run.id), run, true)
+    }
+
+    /// As `save_run`, for the saves between two changes: the file is replaced
+    /// whole, so a crash never leaves half a run, but a power cut may lose
+    /// the newest save. The next save covers it.
+    pub fn save_run_quick(&self, run: &Run) -> Result<(), StoreError> {
+        write_json_to(&run_path(&self.runs_dir(), &run.id), run, false)
     }
 
     fn cleanups_dir(&self) -> PathBuf {
@@ -267,6 +315,10 @@ impl Store {
     }
 }
 
+fn run_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
     let text = fs::read_to_string(path).map_err(|e| io(path, "read", e))?;
     serde_json::from_str(&text).map_err(|e| StoreError::Corrupt {
@@ -275,20 +327,58 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreErro
     })
 }
 
+/// A run, from the parse cache when the file has not changed since last time.
+fn read_run(path: &Path) -> Result<Run, StoreError> {
+    let metadata = fs::metadata(path).map_err(|e| io(path, "read", e))?;
+    let (length, modified) = (metadata.len(), metadata.modified().ok());
+    let key = path.display().to_string();
+    if let Some(entry) = lock(parsed()).get(&key) {
+        if entry.length == length && entry.modified == modified {
+            return Ok(entry.run.clone());
+        }
+    }
+    let run = read_json::<Run>(path)?;
+    let mut cache = lock(parsed());
+    if cache.len() >= PARSED_LIMIT {
+        cache.clear();
+    }
+    cache.insert(
+        key,
+        Parsed {
+            length,
+            modified,
+            run: run.clone(),
+        },
+    );
+    Ok(run)
+}
+
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), StoreError> {
-    let text = serde_json::to_vec_pretty(value).map_err(|e| io(path, "serialised", e))?;
-    write_atomic(path, &text)
+    write_json_to(path, value, true)
+}
+
+fn write_json_to(path: &Path, value: &impl Serialize, durable: bool) -> Result<(), StoreError> {
+    // Compact: the file is read by this program, never by a person.
+    let text = serde_json::to_vec(value).map_err(|e| io(path, "serialised", e))?;
+    write_atomic_with(path, &text, durable)
 }
 
 /// The previous version stays until the new one is whole (05 §7.4).
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// `durable` adds a flush, which a save between two changes does not need.
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    durable: bool,
+) -> Result<(), StoreError> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
     let mut file = File::create(&temporary).map_err(|e| io(&temporary, "created", e))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
         .map_err(|e| io(&temporary, "written", e))?;
+    if durable {
+        file.sync_all().map_err(|e| io(&temporary, "written", e))?;
+    }
     drop(file);
     fs::rename(&temporary, path).map_err(|e| io(path, "replaced", e))
 }

@@ -2,6 +2,10 @@
 //! signature. Revocation is not checked and only cached URLs are used, so
 //! the check never goes to the network (01 §1).
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::Cryptography::{CertGetNameStringW, CERT_NAME_SIMPLE_DISPLAY_TYPE};
@@ -14,10 +18,63 @@ use windows::Win32::Security::WinTrust::{
 
 use super::{clean, from_wide, wide};
 
+/// One verified file, keyed by its size and write time: a file that did not
+/// change cannot change its signer, so verifying it again would only read the
+/// same bytes from disk.
+struct Verified {
+    length: u64,
+    modified: Option<SystemTime>,
+    signer: Option<String>,
+}
+
+/// Kept for the life of the process. Bounded, so a long session cannot grow
+/// without end.
+const CACHE_LIMIT: usize = 4096;
+
+fn cache() -> &'static Mutex<HashMap<String, Verified>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Verified>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn cached(path: &str, length: u64, modified: Option<SystemTime>) -> Option<Option<String>> {
+    let cache = cache().lock().ok()?;
+    let entry = cache.get(path)?;
+    (entry.length == length && entry.modified == modified).then(|| entry.signer.clone())
+}
+
+fn remember(path: &str, length: u64, modified: Option<SystemTime>, signer: &Option<String>) {
+    let Ok(mut cache) = cache().lock() else {
+        return;
+    };
+    if cache.len() >= CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(
+        path.to_owned(),
+        Verified {
+            length,
+            modified,
+            signer: signer.clone(),
+        },
+    );
+}
+
 /// The signer's display name (for example `Microsoft Windows` or `Valve
 /// Corp.`), or `None` when the file has no valid embedded signature. Files
 /// signed only through a Windows catalogue have no embedded signature.
 pub(crate) fn signer(path: &str) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let (length, modified) = (metadata.len(), metadata.modified().ok());
+    if let Some(hit) = cached(path, length, modified) {
+        return hit;
+    }
+    let name = verify(path);
+    remember(path, length, modified, &name);
+    name
+}
+
+/// The verification itself.
+fn verify(path: &str) -> Option<String> {
     let path = wide(path);
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,

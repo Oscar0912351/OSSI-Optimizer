@@ -4,6 +4,7 @@
 //! does not have, so they are declared here.
 
 use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use windows::core::{Interface, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_ABORT, S_FALSE, S_OK};
@@ -17,6 +18,39 @@ use crate::measure::Cancel;
 use crate::sys::{registry, wide};
 
 pub(crate) const ROOT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches";
+
+/// Windows' cleanup modules all read the drive. Running them all at once
+/// keeps the disk busy end to end and makes the scan slower, not faster, so
+/// a few run at a time and the rest wait.
+const PARALLEL: usize = 3;
+
+fn gate() -> &'static (Mutex<usize>, Condvar) {
+    static GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    GATE.get_or_init(|| (Mutex::new(PARALLEL), Condvar::new()))
+}
+
+/// Held while a source is measured; gives the slot back when dropped.
+pub(crate) struct Permit;
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let (free, wake) = gate();
+        let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+        *free += 1;
+        wake.notify_one();
+    }
+}
+
+/// Waits for a free slot, so at most `PARALLEL` sources read the drive.
+pub(crate) fn permit() -> Permit {
+    let (free, wake) = gate();
+    let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+    while *free == 0 {
+        free = wake.wait(free).unwrap_or_else(PoisonError::into_inner);
+    }
+    *free -= 1;
+    Permit
+}
 
 #[allow(
     non_snake_case,

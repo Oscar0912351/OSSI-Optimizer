@@ -89,9 +89,10 @@ export const commands = {
 	measureAfter: (run: string, options?: InvokeOptions) => __TAURI_INVOKE<RunReport_Serialize | null>("measure_after", { run }, options),
 	/**
 	 *  Every app that starts at sign-in, with what Windows recorded it cost and
-	 *  what it uses now (15). Reads only.
+	 *  what it uses now (15). Reads only. A list read less than a minute ago is
+	 *  reused, unless `force` asks for a fresh read.
 	 */
-	autostartList: (options?: InvokeOptions) => __TAURI_INVOKE<AutostartList_Serialize>("autostart_list", undefined, options),
+	autostartList: (force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AutostartList_Serialize>("autostart_list", { force }, options),
 	/**
 	 *  Turns one app on or off for the next sign-in and returns the state read
 	 *  back (15 §6). Never while another task runs.
@@ -105,9 +106,11 @@ export const commands = {
 	/**
 	 *  What Windows can clean up on the system drive, per category (16).
 	 *  Reads only; can take a minute while Windows measures. Each category is
-	 *  sent on `cleanup://scan-progress` as soon as it is measured.
+	 *  sent on `cleanup://scan-progress` as soon as it is measured. A scan read
+	 *  recently is reused; after a cleanup only the categories that ran are
+	 *  measured again. `force` reads the whole list again.
 	 */
-	cleanupScan: (options?: InvokeOptions) => __TAURI_INVOKE<CleanupScan_Serialize>("cleanup_scan", undefined, options),
+	cleanupScan: (force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CleanupScan_Serialize>("cleanup_scan", { force }, options),
 	/**
 	 *  Cleans the chosen categories; progress on `cleanup://progress`.
 	 *  `cancel_cleanup` stops after the handler that runs. Never while another

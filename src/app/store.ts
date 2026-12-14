@@ -246,10 +246,12 @@ interface Flow {
   showWaitingReport: () => Promise<void>;
   openTab: (tab: Tab) => Promise<void>;
   loadHistory: () => Promise<void>;
-  loadAutostart: () => Promise<void>;
+  /** `force` reads again; without it a list read a minute ago is reused. */
+  loadAutostart: (force?: boolean) => Promise<void>;
   setAutostart: (id: string, enabled: boolean) => Promise<void>;
   startRecording: () => Promise<void>;
-  loadCleanup: () => Promise<void>;
+  /** `force` reads again; without it a scan read recently is reused. */
+  loadCleanup: (force?: boolean) => Promise<void>;
   toggleCleanup: (id: string, on: boolean) => void;
   /** Asks first when the selection has a cost. */
   askCleanup: () => void;
@@ -950,11 +952,11 @@ export const useFlow = create<Flow>((set, get) => {
       }
     },
 
-    loadAutostart: async () => {
+    loadAutostart: async (force = false) => {
       if (get().autostart.loading) return;
       set({ autostart: { ...get().autostart, loading: true, error: null } });
       try {
-        const data = await commands.autostartList();
+        const data = await commands.autostartList(force);
         set({ autostart: { ...get().autostart, data, loading: false } });
       } catch (error) {
         const commandError = asCommandError(error);
@@ -1002,11 +1004,11 @@ export const useFlow = create<Flow>((set, get) => {
       }
     },
 
-    loadCleanup: async () => {
+    loadCleanup: async (force = false) => {
       if (get().cleanup.loading) return;
       set({ cleanup: { ...get().cleanup, loading: true, scanning: { done: 0, total: 0, found: [] }, error: null } });
       try {
-        const data = await commands.cleanupScan();
+        const data = await commands.cleanupScan(force);
         const remembered = readCleanupChoice();
         const offered = new Set(data.items.map((i) => i.id));
         const selected = remembered ? remembered.filter((id) => offered.has(id)) : data.items.filter((i) => i.preselected).map((i) => i.id);

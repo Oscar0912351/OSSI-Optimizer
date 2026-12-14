@@ -26,29 +26,43 @@ use crate::profile::ProbeResult;
 
 struct Handle(SC_HANDLE);
 
-fn open_manager() -> ProbeResult<Handle> {
-    // SAFETY: local manager, enumerate access only; closed by `Handle`.
-    Ok(Handle(unsafe {
-        OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE)?
-    }))
+/// One connection to the service control manager, reused for every service
+/// a scan reads. The connection holds no service state.
+pub(crate) struct Manager(Handle);
+
+impl Manager {
+    pub(crate) fn open() -> ProbeResult<Manager> {
+        // SAFETY: local manager; the handle is closed by `Handle`.
+        Ok(Manager(Handle(unsafe {
+            OpenSCManagerW(
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE,
+            )?
+        })))
+    }
+
+    /// Whether the service `name` (its short name) is running.
+    pub(crate) fn is_running(&self, name: &str) -> ProbeResult<bool> {
+        let name = wide(name);
+        let mut status = SERVICE_STATUS::default();
+        // SAFETY: the name is null-terminated; query access only; the handle
+        // is closed by `Handle`.
+        unsafe {
+            let service = Handle(OpenServiceW(
+                self.0 .0,
+                PCWSTR(name.as_ptr()),
+                SERVICE_QUERY_STATUS,
+            )?);
+            QueryServiceStatus(service.0, &mut status)?;
+        }
+        Ok(status.dwCurrentState == SERVICE_RUNNING)
+    }
 }
 
 /// Whether the service `name` (its short name) is running.
 pub(crate) fn is_running(name: &str) -> ProbeResult<bool> {
-    let manager = open_manager()?;
-    let name = wide(name);
-    let mut status = SERVICE_STATUS::default();
-    // SAFETY: the name is null-terminated; query access only; both handles
-    // are closed by `Handle`.
-    unsafe {
-        let service = Handle(OpenServiceW(
-            manager.0,
-            PCWSTR(name.as_ptr()),
-            SERVICE_QUERY_STATUS,
-        )?);
-        QueryServiceStatus(service.0, &mut status)?;
-    }
-    Ok(status.dwCurrentState == SERVICE_RUNNING)
+    Manager::open()?.is_running(name)
 }
 
 impl Drop for Handle {
@@ -177,27 +191,31 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
 }
 
-/// Opens `name` with `access`, or `None` when the machine has no such
-/// service.
-fn open(name: &str, access: u32) -> windows::core::Result<Option<Handle>> {
+/// Opens `name` on an already open manager with `access`, or `None` when the
+/// machine has no such service.
+fn open_with(manager: SC_HANDLE, name: &str, access: u32) -> windows::core::Result<Option<Handle>> {
     if !valid_name(name) {
         return Err(ERROR_SERVICE_DOES_NOT_EXIST.into());
     }
     let wide_name = wide(name);
-    // SAFETY: local manager with connect access only; the name is
-    // null-terminated; both handles are closed by `Handle`.
+    // SAFETY: the manager is open; the name is null-terminated; the service
+    // handle is closed by `Handle`.
     unsafe {
-        let manager = Handle(OpenSCManagerW(
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SC_MANAGER_CONNECT,
-        )?);
-        match OpenServiceW(manager.0, PCWSTR(wide_name.as_ptr()), access) {
+        match OpenServiceW(manager, PCWSTR(wide_name.as_ptr()), access) {
             Ok(service) => Ok(Some(Handle(service))),
             Err(error) if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
             Err(error) => Err(error),
         }
     }
+}
+
+/// Opens `name` with `access`, or `None` when the machine has no such
+/// service. Opens its own manager, for a single write.
+fn open(name: &str, access: u32) -> windows::core::Result<Option<Handle>> {
+    // SAFETY: local manager with connect access only; closed by `Handle`.
+    let manager =
+        Handle(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)? });
+    open_with(manager.0, name, access)
 }
 
 fn delayed(service: &Handle) -> bool {
@@ -219,12 +237,18 @@ fn delayed(service: &Handle) -> bool {
     read.is_ok() && info.fDelayedAutostart.as_bool()
 }
 
-/// The start type of `name`, or `None` when the machine has no such
-/// service. Reading needs no elevation.
-pub(crate) fn startup(name: &str) -> ProbeResult<Option<Startup>> {
-    let Some(service) = open(name, SERVICE_QUERY_CONFIG)? else {
-        return Ok(None);
-    };
+impl Manager {
+    /// The start type of `name`, or `None` when the machine has no such
+    /// service. Reading needs no elevation.
+    pub(crate) fn startup(&self, name: &str) -> ProbeResult<Option<Startup>> {
+        let Some(service) = open_with(self.0 .0, name, SERVICE_QUERY_CONFIG)? else {
+            return Ok(None);
+        };
+        startup_of(&service)
+    }
+}
+
+fn startup_of(service: &Handle) -> ProbeResult<Option<Startup>> {
     // QUERY_SERVICE_CONFIGW holds pointers; keep the buffer aligned. 8 KB is
     // the documented maximum.
     let mut buffer: Vec<u64> = vec![0; 1024];
@@ -252,7 +276,7 @@ pub(crate) fn startup(name: &str) -> ProbeResult<Option<Startup>> {
     Ok(Some(match start {
         SERVICE_BOOT_START => Startup::Boot,
         SERVICE_SYSTEM_START => Startup::System,
-        SERVICE_AUTO_START if delayed(&service) => Startup::AutoDelayed,
+        SERVICE_AUTO_START if delayed(service) => Startup::AutoDelayed,
         SERVICE_AUTO_START => Startup::Auto,
         SERVICE_DEMAND_START => Startup::Manual,
         SERVICE_DISABLED => Startup::Disabled,
@@ -263,6 +287,11 @@ pub(crate) fn startup(name: &str) -> ProbeResult<Option<Startup>> {
             )))
         }
     }))
+}
+
+/// The start type of `name`, or `None` when the machine has no such service.
+pub(crate) fn startup(name: &str) -> ProbeResult<Option<Startup>> {
+    Manager::open()?.startup(name)
 }
 
 /// Sets how `name` starts. Nothing else in its configuration is touched.

@@ -6,6 +6,8 @@ pub(crate) mod write;
 
 pub use write::{SystemOps, WindowsRestorePoints};
 
+use std::collections::HashMap;
+
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 use crate::catalog::ops::{radeon_device, Hive, OpRead, OpValue, Operation, Target};
@@ -36,6 +38,12 @@ pub struct SystemReader<'a> {
     user: Option<ProbeResult<InteractiveUser>>,
     wmi: Option<ProbeResult<Wmi>>,
     adapters: Option<ProbeResult<Vec<network::Adapter>>>,
+    /// One Task Scheduler connection for every task in this reader.
+    scheduler: Option<ProbeResult<tasks::Scheduler>>,
+    /// One service control manager connection for every service.
+    services: Option<ProbeResult<services::Manager>>,
+    /// `Win32_OptionalFeature` read once: name and the state Windows gave.
+    features: Option<ProbeResult<HashMap<String, Option<u32>>>>,
 }
 
 impl<'a> SystemReader<'a> {
@@ -45,7 +53,16 @@ impl<'a> SystemReader<'a> {
             user: None,
             wmi: None,
             adapters: None,
+            scheduler: None,
+            services: None,
+            features: None,
         }
+    }
+
+    /// Drops what a write can change, so a read-back sees the new state. A
+    /// connection is kept; it holds no value.
+    pub(crate) fn invalidate(&mut self) {
+        self.features = None;
     }
 
     fn user(&mut self) -> ProbeResult<InteractiveUser> {
@@ -57,6 +74,40 @@ impl<'a> SystemReader<'a> {
             .get_or_insert_with(Wmi::new)
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    fn scheduler(&mut self) -> ProbeResult<&tasks::Scheduler> {
+        self.scheduler
+            .get_or_insert_with(tasks::Scheduler::connect)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn services(&mut self) -> ProbeResult<&services::Manager> {
+        self.services
+            .get_or_insert_with(services::Manager::open)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Every optional feature's state, read with one query. A feature that is
+    /// not in Windows' list answers `None`, as a query with no row did.
+    fn features(&mut self) -> ProbeResult<&HashMap<String, Option<u32>>> {
+        let entry = self.features.get_or_insert_with(|| {
+            let wmi = Wmi::new()?;
+            let rows = wmi.query(
+                CIMV2,
+                "SELECT Name, InstallState FROM Win32_OptionalFeature",
+            )?;
+            let mut features = HashMap::with_capacity(rows.len());
+            for row in rows {
+                if let Some(name) = row.string("Name")? {
+                    features.insert(name, row.u32("InstallState")?);
+                }
+            }
+            Ok(features)
+        });
+        entry.as_ref().map_err(Clone::clone)
     }
 
     /// The system drive's BitLocker conversion, read now.
@@ -270,7 +321,7 @@ impl OpReader for SystemReader<'_> {
             // A task this Windows build does not have gives no place: the
             // names differ between builds, and one missing task must not
             // make a whole tweak unknown.
-            Operation::ScheduledTask { path, .. } => Ok(match tasks::enabled(path)? {
+            Operation::ScheduledTask { path, .. } => Ok(match self.scheduler()?.enabled(path)? {
                 Some(enabled) => one(
                     Target::ScheduledTask { path: path.clone() },
                     OpValue::Bool(enabled),
@@ -278,7 +329,7 @@ impl OpReader for SystemReader<'_> {
                 ),
                 None => Vec::new(),
             }),
-            Operation::Service { name, .. } => Ok(match services::startup(name)? {
+            Operation::Service { name, .. } => Ok(match self.services()?.startup(name)? {
                 Some(startup) => one(
                     Target::Service { name: name.clone() },
                     OpValue::Text(startup.code().to_owned()),
@@ -363,27 +414,15 @@ impl OpReader for SystemReader<'_> {
                 ))
             }
             Operation::OptionalFeature { name, .. } => {
-                let name = wql_name(name)?;
-                let row = self
-                    .wmi()?
-                    .query(
-                        CIMV2,
-                        &format!(
-                            "SELECT InstallState FROM Win32_OptionalFeature WHERE Name = '{name}'"
-                        ),
-                    )?
-                    .into_iter()
-                    .next();
                 // 1 enabled, 2 disabled, 3 absent (cannot be enabled either).
-                let enabled = match row.map(|r| r.u32("InstallState")).transpose()?.flatten() {
+                let state = self.features()?.get(name).copied().flatten();
+                let enabled = match state {
                     Some(1) => true,
                     None | Some(2) | Some(3) => false,
                     Some(other) => return Err(failed(&format!("unknown feature state {other}"))),
                 };
                 Ok(one(
-                    Target::OptionalFeature {
-                        name: name.to_owned(),
-                    },
+                    Target::OptionalFeature { name: name.clone() },
                     OpValue::Bool(enabled),
                     None,
                 ))

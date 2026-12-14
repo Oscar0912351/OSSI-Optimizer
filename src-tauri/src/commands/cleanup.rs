@@ -7,21 +7,37 @@ use tauri_specta::Event;
 use super::{blocking, logged};
 use crate::error::CommandError;
 use crate::events::{CleanupProgressEvent, CleanupScanProgressEvent};
-use crate::state::AppState;
+use crate::state::{AppState, CleanupChoice};
 
 /// What Windows can clean up on the system drive, per category (16).
 /// Reads only; can take a minute while Windows measures. Each category is
-/// sent on `cleanup://scan-progress` as soon as it is measured.
+/// sent on `cleanup://scan-progress` as soon as it is measured. A scan read
+/// recently is reused; after a cleanup only the categories that ran are
+/// measured again. `force` reads the whole list again.
 #[tauri::command]
 #[specta::specta]
-pub async fn cleanup_scan(app: AppHandle) -> Result<CleanupScan, CommandError> {
-    let result = blocking(app, |app, _| {
+pub async fn cleanup_scan(app: AppHandle, force: bool) -> Result<CleanupScan, CommandError> {
+    let result = blocking(app, move |app, state| {
         let _com = ComScope::enter();
-        Ok(cleanup::scan(|progress| {
+        match state.cleanup(force) {
+            CleanupChoice::Reuse(scan) => {
+                log::info!("cleanup: {} categories reused", scan.items.len());
+                return Ok(scan);
+            }
+            CleanupChoice::Remeasure { scan, ids } => {
+                let fresh = cleanup::remeasure(&scan, &ids)?;
+                state.set_cleanup(fresh.clone());
+                return Ok(fresh);
+            }
+            CleanupChoice::Scan => {}
+        }
+        let scan = cleanup::scan(|progress| {
             if let Err(error) = CleanupScanProgressEvent(progress).emit(app) {
                 log::warn!("cleanup: scan progress could not be sent: {error}");
             }
-        })?)
+        })?;
+        state.set_cleanup(scan.clone());
+        Ok(scan)
     })
     .await;
     logged("cleanup_scan", result)
@@ -43,6 +59,11 @@ pub async fn cleanup_run(app: AppHandle, ids: Vec<String>) -> Result<CleanupReco
                 log::warn!("cleanup: progress could not be sent: {error}");
             }
         })?;
+        // Every category that ran may have changed; the rest of the cached
+        // list is still what Windows reported.
+        let ran: Vec<String> = record.items.iter().map(|item| item.id.clone()).collect();
+        state.cleanup_ran(&ran);
+        state.cleanup_freed(record.free_after);
         Ok(record)
     })
     .await;
@@ -64,7 +85,9 @@ pub async fn cleanup_optimize(app: AppHandle) -> Result<CleanupRecord, CommandEr
         let _task = state.begin()?;
         let _com = ComScope::enter();
         let store = Store::system()?;
-        Ok(cleanup::optimize(&store)?)
+        let record = cleanup::optimize(&store)?;
+        state.cleanup_freed(record.free_after);
+        Ok(record)
     })
     .await;
     logged("cleanup_optimize", result)

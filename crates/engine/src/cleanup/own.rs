@@ -7,7 +7,14 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+};
+
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 
 /// What emptying a root did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,23 +48,49 @@ pub(crate) fn size(root: &Path) -> io::Result<Option<u64>> {
     Ok(Some(size_below(root)))
 }
 
+/// A find handle, closed when it leaves scope.
+struct Find(HANDLE);
+
+impl Drop for Find {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from FindFirstFileW and is closed once.
+        let _ = unsafe { FindClose(self.0) };
+    }
+}
+
+/// The files below `dir`, enumerated a folder at a time: one call fills a
+/// whole directory listing, instead of one call per file. A shader cache can
+/// hold tens of thousands of files, so this is the difference between a walk
+/// that costs a second and one that costs a minute on a hard drive.
 fn size_below(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else {
+    let pattern = crate::sys::wide(&format!("{}\\*", dir.display()));
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: the pattern is null-terminated; the handle is closed by `Find`.
+    let Ok(handle) = (unsafe { FindFirstFileW(PCWSTR(pattern.as_ptr()), &mut data) }) else {
         return 0;
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let meta = fs::symlink_metadata(entry.path()).ok()?;
-            if is_link(&meta) {
-                None
-            } else if meta.is_dir() {
-                Some(size_below(&entry.path()))
+    let find = Find(handle);
+    let mut total = 0u64;
+    loop {
+        let name = crate::sys::from_wide(&data.cFileName);
+        let attributes = data.dwFileAttributes;
+        if name != "."
+            && name != ".."
+            && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && !name.is_empty()
+        {
+            if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                total += size_below(&dir.join(&name));
             } else {
-                Some(meta.len())
+                total += (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow);
             }
-        })
-        .sum()
+        }
+        // SAFETY: the handle is open and the buffer is the same one.
+        if unsafe { FindNextFileW(find.0, &mut data) }.is_err() {
+            break;
+        }
+    }
+    total
 }
 
 /// Deletes everything below `root` that can be deleted and keeps `root`.

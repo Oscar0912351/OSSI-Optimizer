@@ -486,7 +486,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
                 released: vec![owner.op],
                 error: None,
             });
-            cx.store.save_run(earlier)?;
+            cx.store.save_run_quick(earlier)?;
         }
     }
 
@@ -520,7 +520,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
         ops: ops.clone(),
     });
     run.items[index].status = ItemStatus::Writing;
-    cx.store.save_run(run)?;
+    cx.store.save_run_quick(run)?;
 
     let mut attempted = 0;
     let mut failure = None;
@@ -555,7 +555,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
             }
         }
     }
-    cx.store.save_run(run)?;
+    cx.store.save_run_quick(run)?;
     Ok(go_on)
 }
 
@@ -683,7 +683,10 @@ pub fn apply(
                 tweak,
             )?;
         }
-        store.save_run(&run)?;
+        // One save per change, without a flush: the file is replaced whole,
+        // and the states that must survive a power cut are saved around this
+        // loop. Flushing 58 times made the disk the slowest part of a run.
+        store.save_run_quick(&run)?;
         on_update(ApplyUpdate::Progress(&ApplyProgress {
             run: run.id.clone(),
             tweak: tweak.id.clone(),

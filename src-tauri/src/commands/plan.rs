@@ -14,7 +14,12 @@ use crate::state::AppState;
 pub async fn build_plans(app: AppHandle) -> Result<Plans, CommandError> {
     let result = blocking(app, |_, state| {
         let scan = state.scan().ok_or(CommandError::NoScan)?;
-        let preferences = Store::system()?.preferences()?;
+        // Building a plan reads; the folder is checked once per process here
+        // instead of at every tick of a checkbox.
+        let preferences = match Store::existing()? {
+            Some(store) => store.preferences()?,
+            None => Default::default(),
+        };
         Ok(planner::build_plans(&scan, &state.catalog, &preferences))
     })
     .await;

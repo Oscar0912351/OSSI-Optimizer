@@ -4,8 +4,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
+use ossi_engine::autostart::AutostartList;
 use ossi_engine::catalog::Catalog;
+use ossi_engine::cleanup::CleanupScan;
 use ossi_engine::measure::{Cancel, Measurement};
 use ossi_engine::scan::ScanResult;
 
@@ -18,6 +21,26 @@ pub struct BeforeBaseline {
     pub scan_id: String,
     pub revision: String,
     pub measurement: Measurement,
+}
+
+/// Opening the Startup tab again within this window reuses the list it read
+/// before; the Refresh button always reads again.
+const AUTOSTART_TTL: Duration = Duration::from_secs(60);
+
+/// The Cleanup estimates are estimates, and Windows reports them from its own
+/// cache. Reusing them briefly keeps a tab switch from walking the drive.
+const CLEANUP_TTL: Duration = Duration::from_secs(300);
+
+struct CachedAutostart {
+    at: Instant,
+    list: AutostartList,
+}
+
+struct CachedCleanup {
+    at: Instant,
+    scan: CleanupScan,
+    /// Categories that ran since the scan; their numbers changed.
+    stale: Vec<String>,
 }
 
 pub struct AppState {
@@ -37,6 +60,10 @@ pub struct AppState {
     measuring: AtomicBool,
     /// The run id the one-time task started the app with (05 §8.2).
     launch_run: Mutex<Option<String>>,
+    /// The last Startup list, so a tab switch does not read the disk again.
+    autostart: Mutex<Option<CachedAutostart>>,
+    /// The last Cleanup scan, so a tab switch does not walk the drive again.
+    cleanup: Mutex<Option<CachedCleanup>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -80,6 +107,83 @@ impl AppState {
             applying: AtomicBool::new(false),
             measuring: AtomicBool::new(false),
             launch_run: Mutex::new(launch_run),
+            autostart: Mutex::new(None),
+            cleanup: Mutex::new(None),
+        }
+    }
+
+    /// The Startup list read less than a minute ago, unless `force` asks for
+    /// a fresh read (the Refresh button).
+    pub fn autostart(&self, force: bool) -> Option<AutostartList> {
+        let mut cache = lock(&self.autostart);
+        match cache.as_ref() {
+            Some(entry) if !force && entry.at.elapsed() < AUTOSTART_TTL => Some(entry.list.clone()),
+            _ => {
+                *cache = None;
+                None
+            }
+        }
+    }
+
+    /// A change was made, so the next read must not reuse the list.
+    pub fn forget_autostart(&self) {
+        *lock(&self.autostart) = None;
+    }
+
+    pub fn set_autostart(&self, list: AutostartList) {
+        *lock(&self.autostart) = Some(CachedAutostart {
+            at: Instant::now(),
+            list,
+        });
+    }
+
+    /// The Cleanup scan to reuse: the cached one, or `None` when it is old,
+    /// `force` asks for a fresh read, or categories ran since it was taken.
+    /// A scan with only a few categories changed is re-measured for those.
+    pub fn cleanup(&self, force: bool) -> CleanupChoice {
+        let mut cache = lock(&self.cleanup);
+        let Some(entry) = cache.as_ref() else {
+            return CleanupChoice::Scan;
+        };
+        if force || entry.at.elapsed() >= CLEANUP_TTL {
+            *cache = None;
+            return CleanupChoice::Scan;
+        }
+        if entry.stale.is_empty() {
+            return CleanupChoice::Reuse(entry.scan.clone());
+        }
+        CleanupChoice::Remeasure {
+            scan: entry.scan.clone(),
+            ids: entry.stale.clone(),
+        }
+    }
+
+    pub fn set_cleanup(&self, scan: CleanupScan) {
+        *lock(&self.cleanup) = Some(CachedCleanup {
+            at: Instant::now(),
+            scan,
+            stale: Vec::new(),
+        });
+    }
+
+    /// The categories a cleanup ran, so their numbers are measured again the
+    /// next time the list is shown.
+    pub fn cleanup_ran(&self, ids: &[String]) {
+        if let Some(entry) = lock(&self.cleanup).as_mut() {
+            for id in ids {
+                if !entry.stale.contains(id) {
+                    entry.stale.push(id.clone());
+                }
+            }
+        }
+    }
+
+    /// A drive optimization changed only the free space.
+    pub fn cleanup_freed(&self, free: Option<u64>) {
+        if let Some(free) = free {
+            if let Some(entry) = lock(&self.cleanup).as_mut() {
+                entry.scan.drive.free_bytes = Some(free);
+            }
         }
     }
 
@@ -189,6 +293,16 @@ impl AppState {
     pub fn take_launch_run(&self) -> Option<String> {
         lock(&self.launch_run).take()
     }
+}
+
+/// What `cleanup_scan` should do with what it already has.
+pub enum CleanupChoice {
+    /// Measure the whole list.
+    Scan,
+    /// Hand back the scan as it was read.
+    Reuse(CleanupScan),
+    /// Measure these categories again and keep the rest.
+    Remeasure { scan: CleanupScan, ids: Vec<String> },
 }
 
 /// The run id after `--resume`, the only argument the app accepts
