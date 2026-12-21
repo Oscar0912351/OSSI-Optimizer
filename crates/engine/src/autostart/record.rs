@@ -103,13 +103,14 @@ pub(crate) fn parse(xml: &str) -> Result<Vec<Recorded>, String> {
     let mut reader = Reader::from_str(xml);
     let mut processes = Vec::new();
     let mut current: Option<Partial> = None;
-    let mut field: Option<String> = None;
+    let mut field: Option<&'static str> = None;
     let mut text = String::new();
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(start) => {
-                let name = start.local_name().as_ref().to_owned();
-                if name == "Process" {
+                // Compare the tag bytes in place; a StartupInfo file has one
+                // element per field and needs no String per tag.
+                if start.local_name().as_ref() == "Process" {
                     let mut partial = Partial::default();
                     for attribute in start.attributes() {
                         let attribute = attribute.map_err(|e| e.to_string())?;
@@ -124,7 +125,15 @@ pub(crate) fn parse(xml: &str) -> Result<Vec<Recorded>, String> {
                     }
                     current = Some(partial);
                 } else if current.is_some() {
-                    field = Some(name);
+                    field = match start.local_name().as_ref() {
+                        "StartTime" => Some("StartTime"),
+                        "CommandLine" => Some("CommandLine"),
+                        "ParentPID" => Some("ParentPID"),
+                        "ParentStartTime" => Some("ParentStartTime"),
+                        "CpuUsage" => Some("CpuUsage"),
+                        "DiskUsage" => Some("DiskUsage"),
+                        _ => None,
+                    };
                     text.clear();
                 }
             }
@@ -139,7 +148,7 @@ pub(crate) fn parse(xml: &str) -> Result<Vec<Recorded>, String> {
                     processes.extend(current.take().and_then(Partial::finish));
                 } else if let (Some(partial), Some(name)) = (current.as_mut(), field.take()) {
                     let value = text.trim();
-                    match name.as_str() {
+                    match name {
                         "StartTime" => partial.start = value.to_owned(),
                         "CommandLine" => partial.command = value.to_owned(),
                         "ParentPID" => partial.parent_pid = value.parse().ok(),

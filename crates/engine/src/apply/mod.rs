@@ -11,7 +11,7 @@ mod undo;
 pub(crate) use undo::{owned_by_item, NoPoints};
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -555,7 +555,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
             }
         }
     }
-    cx.store.save_run_quick(run)?;
+    // The caller saves after this returns, once for every outcome.
     Ok(go_on)
 }
 
@@ -654,14 +654,33 @@ pub fn apply(
 
     let mut owners = ownership(&runs);
     let total = run.items.len() as u32;
+    let by_id: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, (_, tweak))| (tweak.id.as_str(), i))
+        .collect();
     let mut stopped = false;
     for (index, (item, tweak)) in order.iter().enumerate() {
         if stopped || cancel.is_cancelled() {
-            run.items[index].status = ItemStatus::Cancelled;
-        } else if let Some(q) = tweak.requires.iter().find(|q| {
-            run.items.iter().any(|i| {
-                &i.tweak == *q
-                    && !(i.status.owns() || i.status == ItemStatus::Skipped(SkipCause::AlreadySet))
+            // The rest is cancelled in one go: one save for the whole tail
+            // instead of one full run file per remaining tweak.
+            for (rest, (_, rest_tweak)) in order.iter().enumerate().skip(index) {
+                run.items[rest].status = ItemStatus::Cancelled;
+                on_update(ApplyUpdate::Progress(&ApplyProgress {
+                    run: run.id.clone(),
+                    tweak: rest_tweak.id.clone(),
+                    index: rest as u32 + 1,
+                    total,
+                    status: ItemStatus::Cancelled,
+                }));
+            }
+            store.save_run_quick(&run)?;
+            break;
+        }
+        if let Some(q) = tweak.requires.iter().find(|q| {
+            by_id.get(q.as_str()).is_some_and(|&i| {
+                let status = &run.items[i].status;
+                !(status.owns() || *status == ItemStatus::Skipped(SkipCause::AlreadySet))
             })
         }) {
             run.items[index].status = ItemStatus::Skipped(SkipCause::RequiresFailed(q.clone()));

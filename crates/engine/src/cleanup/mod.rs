@@ -315,9 +315,9 @@ fn combine(parts: Vec<Result<u64, UnknownReason>>) -> (Option<u64>, Option<Unkno
 type Part = Option<Result<u64, UnknownReason>>;
 
 /// Waits for a free slot first: only a few sources read the drive at once.
-fn measure_handler(name: &str, volume: &str) -> Part {
+fn measure_handler(name: &str, volume: &str, cancel: &Cancel) -> Part {
     let _permit = handlers::permit();
-    match handlers::handle(name, volume, Mode::Measure, Cancel::new()) {
+    match handlers::handle(name, volume, Mode::Measure, cancel.clone()) {
         Ok(bytes) => Some(Ok(bytes)),
         Err(HandlerError::Missing) => None,
         Err(HandlerError::Cancelled) => Some(Err(UnknownReason::Failed("cancelled".into()))),
@@ -368,8 +368,10 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
     let installed = installed();
     let bases = Bases::read();
 
-    // Every source at once, each on its own thread.
+    // Every source at once, each on its own thread. A shared cancel lets a
+    // handler that outlives the time limit stop at its next progress call.
     let started = Instant::now();
+    let stop = Cancel::new();
     let (send, receive) = mpsc::channel::<(usize, Part)>();
     let mut expected = vec![0usize; CATEGORIES.len()];
     for (index, category) in CATEGORIES.iter().enumerate() {
@@ -378,9 +380,10 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
         }
         for name in present(category, &installed) {
             expected[index] += 1;
-            let (send, name, volume) = (send.clone(), name.to_owned(), volume.clone());
+            let (send, name, volume, cancel) =
+                (send.clone(), name.to_owned(), volume.clone(), stop.clone());
             drop(handlers::on_sta(move || {
-                let _ = send.send((index, measure_handler(&name, &volume)));
+                let _ = send.send((index, measure_handler(&name, &volume, &cancel)));
             }));
         }
         for root in bases.roots(category) {
@@ -427,6 +430,9 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
         }
     }
+    // Ask any handler still running to stop, so it releases its drive slot
+    // (`permit`) for the next scan instead of holding it in the background.
+    stop.cancel();
     for index in 0..CATEGORIES.len() {
         if answered[index] < expected[index] {
             let id = CATEGORIES[index].id;
@@ -478,11 +484,12 @@ pub fn remeasure(previous: &CleanupScan, ids: &[String]) -> Result<CleanupScan, 
     let volume = format!("{drive}\\");
     let installed = installed();
     let bases = Bases::read();
+    let cancel = Cancel::new();
     let measure = |category: &Category| -> Option<CleanupItem> {
         let names = present(category, &installed);
         let mut parts = Vec::new();
         for name in &names {
-            if let Some(part) = measure_handler(name, &volume) {
+            if let Some(part) = measure_handler(name, &volume, &cancel) {
                 parts.push(part);
             }
         }

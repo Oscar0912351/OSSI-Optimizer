@@ -404,15 +404,21 @@ fn eval(expr: &Expr, scope: &Value) -> Truth {
     match expr {
         Expr::Const(value) => Truth::from_bool(*value),
         Expr::Not(inner) => eval(inner, scope).not(),
-        Expr::And(left, right) => match (eval(left, scope), eval(right, scope)) {
-            (Truth::False, _) | (_, Truth::False) => Truth::False,
-            (Truth::Unknown(reason), _) | (_, Truth::Unknown(reason)) => Truth::Unknown(reason),
-            _ => Truth::True,
+        Expr::And(left, right) => match eval(left, scope) {
+            Truth::False => Truth::False,
+            Truth::Unknown(reason) => match eval(right, scope) {
+                Truth::False => Truth::False,
+                _ => Truth::Unknown(reason),
+            },
+            Truth::True => eval(right, scope),
         },
-        Expr::Or(left, right) => match (eval(left, scope), eval(right, scope)) {
-            (Truth::True, _) | (_, Truth::True) => Truth::True,
-            (Truth::Unknown(reason), _) | (_, Truth::Unknown(reason)) => Truth::Unknown(reason),
-            _ => Truth::False,
+        Expr::Or(left, right) => match eval(left, scope) {
+            Truth::True => Truth::True,
+            Truth::Unknown(reason) => match eval(right, scope) {
+                Truth::True => Truth::True,
+                _ => Truth::Unknown(reason),
+            },
+            Truth::False => eval(right, scope),
         },
         Expr::Flag(path) => match resolve(scope, path) {
             Ok(value) => value

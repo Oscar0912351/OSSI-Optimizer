@@ -5,7 +5,7 @@
 mod checklist;
 mod revision;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -235,7 +235,9 @@ fn build_plan(
     excluded: &BTreeSet<String>,
 ) -> Plan {
     let tweaks: Vec<&Tweak> = catalog.plannable().filter(|t| in_plan(t, kind)).collect();
-    let state_of = |id: &str| scan.states.iter().find(|s| s.tweak == id);
+    let states: HashMap<&str, &TweakStatus> =
+        scan.states.iter().map(|s| (s.tweak.as_str(), s)).collect();
+    let state_of = |id: &str| states.get(id).copied();
     let mut outcomes: Vec<Outcome> = tweaks
         .iter()
         .map(|t| first_steps(t, state_of(&t.id), context))
@@ -249,17 +251,24 @@ fn build_plan(
         .filter(|(_, o)| matches!(o, Outcome::Item(_)))
         .map(|(t, _)| t.id.as_str())
         .collect();
-    let replaced_by = |id: &str| {
-        tweaks
-            .iter()
-            .find(|r| candidates.contains(r.id.as_str()) && r.replaces.iter().any(|x| x == id))
-            .map(|r| r.id.clone())
-    };
+    let mut replaced_by: HashMap<&str, &str> = HashMap::new();
+    for tweak in &tweaks {
+        if candidates.contains(tweak.id.as_str()) {
+            for replaced in &tweak.replaces {
+                replaced_by
+                    .entry(replaced.as_str())
+                    .or_insert(tweak.id.as_str());
+            }
+        }
+    }
     let replacements: Vec<Option<String>> = tweaks
         .iter()
         .zip(&outcomes)
         .map(|(t, o)| match o {
-            Outcome::Item(_) => replaced_by(&t.id).filter(|r| replaced_by(r).is_none()),
+            Outcome::Item(_) => replaced_by.get(t.id.as_str()).and_then(|by| {
+                let by = *by;
+                (!replaced_by.contains_key(by)).then(|| by.to_owned())
+            }),
             Outcome::Skip(_) => None,
         })
         .collect();

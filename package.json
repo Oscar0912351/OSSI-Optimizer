@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:ui": "playwright test",
+    "bench": "node benchmarks/run.mjs",
     "bindings": "cargo test -p ossi-optimizer --lib export_bindings",
     "tauri": "tauri",
     "publish": "node scripts/publish-release.mjs",

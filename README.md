@@ -62,6 +62,7 @@ The demo shows the React interface with saved scan data and compressed timing.
 | `crates/cli` | `ossi-opt`, the engine from the command line (JSON out) |
 | `src-tauri` | Desktop shell: window, IPC, account, updates |
 | `src` | React UI. Types for IPC are generated from Rust (`npm run bindings`) |
+| `benchmarks` | The same pure hot paths in Rust, Node.js, Bun, Go and Python, compared with matching checksums (`npm run bench`) |
 
 ## License
 
