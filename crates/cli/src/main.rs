@@ -321,7 +321,7 @@ fn run_measure(
         }
         Err(error) => {
             eprintln!("[error] {error}");
-            print_json(&error, compact);
+            let _ = print_json(&error, compact);
             ExitCode::from(2)
         }
     }
@@ -350,7 +350,7 @@ fn run_scan(catalog: &Catalog, compact: bool) -> Result<ScanResult, ExitCode> {
         }
         Err(error) => {
             eprintln!("[error] {error}");
-            print_json(&error, compact);
+            let _ = print_json(&error, compact);
             Err(ExitCode::from(2))
         }
     }
@@ -405,7 +405,7 @@ fn run_plan(
 
 fn fail(message: impl std::fmt::Display, error: &impl serde::Serialize, compact: bool) -> ExitCode {
     eprintln!("[error] {message}");
-    print_json(error, compact);
+    let _ = print_json(error, compact);
     ExitCode::from(2)
 }
 
