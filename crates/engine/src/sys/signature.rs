@@ -3,6 +3,7 @@
 //! the check never goes to the network (01 §1).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -16,6 +17,7 @@ use windows::Win32::Security::WinTrust::{
     WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
 };
 
+use super::wmi::ComScope;
 use super::{clean, from_wide, wide};
 
 /// One verified file, keyed by its size and write time: a file that did not
@@ -71,6 +73,75 @@ pub(crate) fn signer(path: &str) -> Option<String> {
     let name = verify(path);
     remember(path, length, modified, &name);
     name
+}
+
+/// Cap on parallel verifications: WinVerifyTrust reads and parses each file,
+/// so more threads than cores mostly adds disk contention, and one scan should
+/// not take over a many-core machine.
+const MAX_VERIFY_THREADS: usize = 8;
+
+/// The signer of each path, in the same order. A path that appears more than
+/// once is verified once. Two or more distinct files are verified on a small
+/// thread pool, so a list takes about as long as its slowest file instead of
+/// the sum of all of them.
+pub(crate) fn signers(paths: &[String]) -> Vec<Option<String>> {
+    let mut unique: Vec<&str> = Vec::new();
+    let mut slots: HashMap<&str, usize> = HashMap::new();
+    for path in paths {
+        slots.entry(path.as_str()).or_insert_with(|| {
+            unique.push(path.as_str());
+            unique.len() - 1
+        });
+    }
+    let results = verify_all(&unique);
+    paths
+        .iter()
+        .map(|path| {
+            slots
+                .get(path.as_str())
+                .and_then(|&slot| results.get(slot))
+                .cloned()
+                .flatten()
+        })
+        .collect()
+}
+
+fn verify_all(unique: &[&str]) -> Vec<Option<String>> {
+    if unique.len() <= 1 {
+        return unique.iter().map(|path| signer(path)).collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_VERIFY_THREADS)
+        .min(unique.len());
+    if threads <= 1 {
+        return unique.iter().map(|path| signer(path)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<Option<String>>>> = Mutex::new(vec![None; unique.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let _com = ComScope::enter();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = unique.get(index) else {
+                        break;
+                    };
+                    let name = signer(path);
+                    if let Ok(mut guard) = results.lock() {
+                        guard[index] = Some(name);
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .into_iter()
+        .map(Option::flatten)
+        .collect()
 }
 
 /// The verification itself.
