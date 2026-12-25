@@ -14,8 +14,8 @@ impl IconCache {
     }
 
     pub(crate) fn insert(&mut self, key: String, icon: Option<String>) {
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, icon);
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = icon;
             return;
         }
         if self.entries.len() == CACHE_LIMIT {
