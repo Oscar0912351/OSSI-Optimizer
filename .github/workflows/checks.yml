@@ -7,6 +7,9 @@ name: Windows checks
 #   - Isolated Windows 11 VM write / restart / undo / installer tests (OSSI_VM=1)
 #   - Real Central account / 2FA / network traffic checks
 #   - GitHub release publishing
+#
+# All independent gates run as parallel jobs on separate runners. The
+# required checks are the same as before; only the grouping is split.
 
 on:
   workflow_dispatch:
@@ -18,14 +21,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-jobs:
-  checks:
-    name: Rust, bindings, frontend & UI tests (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
+permissions:
+  contents: read
 
+jobs:
+  rust-clippy:
+    name: Clippy (deny warnings)
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,15 +36,68 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-test:
+    name: Rust tests & IPC bindings
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust tests (unit & safe integration, no VM writes)
+        run: cargo test --workspace
+
+      - name: Verify generated IPC bindings are up to date
+        shell: pwsh
+        run: |
+          cargo test -p ossi-optimizer --lib export_bindings
+          git diff --exit-code src/shared/bindings.ts
+
+  rust-audit:
+    name: Rust formatting & dependency audit
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Dependency audit (cargo-deny)
+        run: cargo deny check
+
+  web:
+    name: Frontend (release notes, lint, build & hygiene)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -52,34 +108,14 @@ jobs:
       - name: Install Node dependencies (locked)
         run: npm ci
 
-      - name: Check Rust formatting
-        run: cargo fmt --all --check
-
-      - name: Clippy (deny warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Rust tests (unit & safe integration, no VM writes)
-        run: cargo test --workspace
-
-      - name: Dependency audit (cargo-deny)
-        run: cargo deny check
-
-      - name: Verify generated IPC bindings are up to date
-        shell: pwsh
-        run: |
-          npm run bindings
-          git diff --exit-code src/shared/bindings.ts
-
       - name: Validate pending release notes (changes/)
         run: node -e "import('./scripts/changes.mjs').then((m) => m.readFragments())"
-
-      - name: TypeScript typecheck
-        run: npm run typecheck
 
       - name: ESLint
         run: npm run lint
 
       - name: Frontend production build & hygiene check
+        # `build` runs `tsc --noEmit` first, so it covers the typecheck.
         shell: pwsh
         run: |
           npm run build
@@ -87,6 +123,23 @@ jobs:
           if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__" -Quiet) {
             throw "dist/ must not contain test harness globals"
           }
+
+  ui:
+    name: Playwright UI regression & contract suite
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies (locked)
+        run: npm ci
 
       - name: Playwright UI regression & contract suite
         run: npm run test:ui
