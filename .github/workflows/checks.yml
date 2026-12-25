@@ -84,7 +84,7 @@ jobs:
         run: |
           npm run build
           if (Test-Path dist/tests) { throw "dist/ must not contain test harness files" }
-          if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__" -Quiet) {
+          if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__") {
             throw "dist/ must not contain test harness globals"
           }
 
