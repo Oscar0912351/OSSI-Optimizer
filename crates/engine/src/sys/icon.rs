@@ -1,10 +1,13 @@
 //! App icons for the Startup tab (15): a program's own icon, or a packaged
 //! app's logo, as a `data:` URL the list shows next to the name.
 
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use base64::Engine as _;
+
+#[path = "icon_cache.rs"]
+mod icon_cache;
+use icon_cache::IconCache;
 use windows::core::HSTRING;
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
@@ -19,11 +22,11 @@ const SIZE: u32 = 32;
 const MAX_FILE: u64 = 256 * 1024;
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// Icons do not change while the app runs; a refresh reads them once.
+/// Reuse icons between refreshes while keeping only a bounded set.
 fn cached(key: &str, make: impl FnOnce() -> Option<String>) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<IconCache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(hit) = cache.lock().ok().and_then(|c| c.get(key).cloned()) {
+    if let Some(hit) = cache.lock().ok().and_then(|c| c.get(key)) {
         return hit;
     }
     let icon = make();
