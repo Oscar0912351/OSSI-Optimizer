@@ -11,7 +11,9 @@ publish = false
 
 [lib]
 name = "ossi_optimizer_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The Windows exe links the rlib; nothing ships a C ABI library, so the
+# staticlib and cdylib would only be extra codegen and linking in every build.
+crate-type = ["rlib"]
 
 # The app binary requires administrator (manifest), so its test harness could
 # not start from a normal terminal. All tests live in the lib.

@@ -727,12 +727,22 @@ button.acct:hover {
  */
 @container (max-width: 1279px) or (max-height: 779px) {
   .stage[data-layout="side"] {
-    --sx: clamp(312px, 32cqw, 360px);
-    --d: min(42cqh, calc(var(--sx) - 72px), 280px);
-    --uh: 220px;
+    --sx: clamp(268px, 27cqw, 312px);
+    --d: min(36cqh, calc(var(--sx) - 64px), 236px);
+    --uh: 188px;
     --dy: calc(var(--d) / 2 + max(76px, 50cqh + 20px - (var(--d) + var(--uh)) / 2));
-    --ug: 16px;
-    --uw: calc(var(--sx) - 32px);
+    --ug: 14px;
+    --uw: calc(var(--sx) - 28px);
+  }
+
+  .sheet {
+    top: 62px;
+    right: 16px;
+    bottom: 16px;
+  }
+
+  .sh {
+    padding: 18px 20px 10px;
   }
 
   .spec {

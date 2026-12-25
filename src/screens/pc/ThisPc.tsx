@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import type { Probe, ScanResult_Serialize } from "../../shared/bindings";
 import { cpuName, gpuName, known, longDate, memorySize, shortDate, snapshotAge, storageSize, windowsName } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
-import { Arrow } from "../../shared/ui/icons";
 import { Sheet, Under } from "../../shared/ui/parts";
 import { useFlow, type Screen } from "../../app/store";
 
@@ -46,11 +45,7 @@ export function ThisPc({ scan }: { scan: ScanResult_Serialize | null }) {
   if (!scan) {
     return (
       <Under main>
-        {canScan && (
-          <button className="cta" onClick={() => void scanThisPc()}>
-            {en.idle.cta} <Arrow />
-          </button>
-        )}
+        <p className="hint wide">{canScan ? en.idle.hint : p.notScannedBody}</p>
       </Under>
     );
   }
@@ -66,6 +61,7 @@ export function ThisPc({ scan }: { scan: ScanResult_Serialize | null }) {
   const first = modules[0];
   const kind = first ? known(first.kind) : undefined;
   const speed = first ? (known(first.configured_speed_mts) ?? known(first.speed_mts)) : undefined;
+  const rated = first ? known(first.speed_mts) : undefined;
   const disks = known(profile.storage.disks) ?? [];
   const free = known(profile.storage.system_drive_free_bytes);
   const displays = known(profile.displays) ?? [];
@@ -146,7 +142,7 @@ export function ThisPc({ scan }: { scan: ScanResult_Serialize | null }) {
     {
       title: p.memory,
       rows: [
-        [p.installed, total === undefined ? dash : `${memorySize(total)}${kind && kind !== "other" ? ` ${kind.toUpperCase()}${speed ? `-${speed}` : ""}` : ""}`],
+        [p.installed, total === undefined ? dash : `${memorySize(total)}${kind && kind !== "other" ? ` ${kind.toUpperCase()}${speed ? `-${speed}` : ""}` : ""}${rated && speed && rated !== speed ? ` · ${p.rated} ${rated}` : ""}`],
         [p.modulesLabel, first ? p.modules(modules.length, memorySize(first.size_bytes)) : dash],
       ],
     },

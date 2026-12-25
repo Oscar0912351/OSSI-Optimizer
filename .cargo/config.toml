@@ -1,0 +1,3 @@
+# Faster linking: rust-lld ships with the Rust toolchain. Same setup as Open Dock.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

@@ -44,7 +44,7 @@ use crate::sys::smbios::Smbios;
 use crate::sys::wmi::ComScope;
 
 /// Raised whenever the profile's JSON shape changes.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// The Windows version alone, for the start-up check (07 §5.1).
 pub(crate) fn read_os() -> ProbeResult<OsInfo> {

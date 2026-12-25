@@ -827,6 +827,8 @@ export type DisplayInfo_Deserialize = {
 	mode: Probe<DisplayMode>,
 	/**  Highest refresh rate the display offers at the current resolution. */
 	max_refresh_hz: Probe<number>,
+	/**  Dynamic refresh rate is on for this path (Windows 11). */
+	dynamic_refresh_rate?: Probe<boolean>,
 	/**  Index into `gpus` of the adapter the display runs on. */
 	gpu?: number | null,
 };
@@ -840,6 +842,8 @@ export type DisplayInfo_Serialize = {
 	mode: Probe<DisplayMode>,
 	/**  Highest refresh rate the display offers at the current resolution. */
 	max_refresh_hz: Probe<number>,
+	/**  Dynamic refresh rate is on for this path (Windows 11). */
+	dynamic_refresh_rate: Probe<boolean>,
 	/**  Index into `gpus` of the adapter the display runs on. */
 	gpu: number | null,
 };
@@ -944,7 +948,17 @@ display: number; name?: string | null; current_hz: number; max_hz: number } |
  *  Only one memory module. Only on desktops; on laptops with soldered
  *  memory the count is not sure (02 §5).
  */
-{ finding: "single_memory_module" };
+{ finding: "single_memory_module" } | 
+/**
+ *  Firmware reports a lower running speed than the module's own rating.
+ *  XMP or EXPO is set in the BIOS; the app cannot change it.
+ */
+{ finding: "memory_below_rated"; configured_mts: number; rated_mts: number } | 
+/**
+ *  Dynamic refresh rate is on. Microsoft documents that it can cap
+ *  games that are not made for VRR below the display's highest rate.
+ */
+{ finding: "dynamic_refresh_rate_on"; display: number; name?: string | null };
 
 export type Finding_Serialize = 
 /**  The display runs below its highest refresh rate at this resolution. */
@@ -960,7 +974,17 @@ display: number; name: string | null; current_hz: number; max_hz: number } |
  *  Only one memory module. Only on desktops; on laptops with soldered
  *  memory the count is not sure (02 §5).
  */
-{ finding: "single_memory_module" };
+{ finding: "single_memory_module" } | 
+/**
+ *  Firmware reports a lower running speed than the module's own rating.
+ *  XMP or EXPO is set in the BIOS; the app cannot change it.
+ */
+{ finding: "memory_below_rated"; configured_mts: number; rated_mts: number } | 
+/**
+ *  Dynamic refresh rate is on. Microsoft documents that it can cap
+ *  games that are not made for VRR below the display's highest rate.
+ */
+{ finding: "dynamic_refresh_rate_on"; display: number; name: string | null };
 
 export type FormFactor = "dimm" | "sodimm" | "camm" | 
 /**  Soldered to the board. */

@@ -17,6 +17,8 @@ test("mixed 8+1 plan reports exact reasons without contradictory copy", async ({
 
   await expect(page.locator("main.sheet")).toContainText("8 already right · 1 not on this PC");
   await expect(page.locator("main.sheet")).toContainText("1 manual check");
+  await expect(page.locator("main.sheet")).toContainText("Do it yourself");
+  await expect(page.locator("main.sheet")).toContainText("Primary Display runs at 120 Hz but supports 144 Hz");
   await expect(page.locator("main.sheet")).not.toContainText("Nothing in this plan applies to this PC");
   await expect(page.locator(".under .facts")).toContainText("8 already right");
   await expect(page.locator(".under .facts")).toContainText("1 not on this PC");

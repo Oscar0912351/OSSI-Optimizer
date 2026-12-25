@@ -210,7 +210,30 @@ function Changes({
         />
       )}
       {comfort.map(row)}
+      {screen.plans.checklist.length > 0 && (
+        <Checklist findings={screen.plans.checklist} scan={screen.scan} />
+      )}
     </>
+  );
+}
+
+function Checklist({
+  findings,
+  scan,
+}: {
+  findings: PlanScreen["plans"]["checklist"];
+  scan: PlanScreen["scan"];
+}) {
+  return (
+    <section>
+      <Group title={en.plans.doItYourself} note={findings.length} />
+      {findings.map((finding, index) => (
+        <div className="row one text" key={index}>
+          <Dot color="dim" />
+          <span className="t">{findingText(finding, scan)}</span>
+        </div>
+      ))}
+    </section>
   );
 }
 

@@ -78,6 +78,7 @@ export const ANON_SCAN: ScanResult_Serialize = {
         primary: known(true),
         mode: known({ width: 2560, height: 1440, refresh_hz: 120 }),
         max_refresh_hz: known(144),
+        dynamic_refresh_rate: known(false),
         gpu: 0,
       },
     ]),

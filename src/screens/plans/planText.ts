@@ -146,22 +146,18 @@ export function planOutcome(
       ctaLabel: en.plans.allInAddsNothingShort,
       summaryLine: en.plans.allInAddsNothing,
       counts,
-      facts: planFacts(plan),
+      facts: planFacts(plan, counts.alreadySet),
       breakdown,
     };
   }
 
-  const readyFacts = planFacts(plan);
-  if (counts.unknown > 0) {
-    readyFacts.push({ text: en.plans.couldNotReadCount(counts.unknown), color: "ember" });
-  }
   return {
     kind: "ready",
     empty: false,
     ctaLabel: planKind === "optimized" ? en.plans.applyOptimized : en.plans.reviewAllIn,
     summaryLine: planKind === "optimized" ? en.plans.optimizedSay : en.plans.allInSay,
     counts,
-    facts: readyFacts,
+    facts: planFacts(plan, counts.alreadySet),
     breakdown,
   };
 }
@@ -200,8 +196,8 @@ export function costTag(costs: Cost[], reboot: Reboot): string {
   return [cost ? en.costs[cost] : null, when].filter(Boolean).join(" · ");
 }
 
-/** Facts under the dial: affected targets (if different), how it finishes, undoability, and strongest cost. */
-export function planFacts(plan: Plan_Serialize): Fact[] {
+/** Facts under the dial: affected targets (if different), how it finishes, undoability, strongest cost, and how many settings already match. */
+export function planFacts(plan: Plan_Serialize, alreadySet = 0): Fact[] {
   const selected = plan.items.filter((i) => i.selected);
   if (selected.length === 0) return [];
   const has = (cost: Cost) => selected.some((i) => i.costs.includes(cost));
@@ -222,6 +218,7 @@ export function planFacts(plan: Plan_Serialize): Fact[] {
     { text: reboot === "required" ? en.plans.restartOnce : reboot === "sign_out" ? en.plans.signOutOnce : en.plans.noRestart },
     irreversible > 0 ? { text: en.plans.cannotUndoCount(irreversible), color: "red" } : { text: en.plans.allUndoable },
     ...(cost ? [cost] : []),
+    ...(alreadySet > 0 ? [{ text: en.plans.alreadyRightCount(alreadySet) }] : []),
   ];
 }
 
@@ -240,6 +237,10 @@ export function findingText(finding: Finding_Serialize, scan: ScanResult_Seriali
       return en.checklist.systemDiskIsHdd;
     case "single_memory_module":
       return en.checklist.singleMemoryModule;
+    case "memory_below_rated":
+      return en.checklist.memoryBelowRated(finding.configured_mts, finding.rated_mts);
+    case "dynamic_refresh_rate_on":
+      return en.checklist.dynamicRefreshRateOn(displayName(finding.display, finding.name));
   }
 }
 

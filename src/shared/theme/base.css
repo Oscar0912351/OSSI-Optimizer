@@ -409,6 +409,26 @@ ul {
   }
 }
 
+.crash {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+}
+
+.crash h1 {
+  font: 600 22px/1.25 var(--ff-display);
+  letter-spacing: -0.022em;
+}
+
+.crash p {
+  color: var(--dim);
+  max-width: 360px;
+}
+
 /* ───────── sheet ───────── */
 
 .sheet {

@@ -19,7 +19,7 @@
     "build:tauri:dir": "node scripts/build-release.mjs --no-bundle",
     "icons": "node scripts/icons.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "test:ui": "playwright test",
     "bench": "node benchmarks/run.mjs",
     "bindings": "cargo test -p ossi-optimizer --lib export_bindings",

@@ -436,17 +436,24 @@ value = { dword = 1 }
 
 #[test]
 fn the_checklist_shows_only_sure_findings() {
-    assert_eq!(
-        plans_for("amd_desktop").checklist,
-        vec![Finding::RefreshBelowMax {
-            display: 1,
-            name: profile("amd_desktop").displays.known().unwrap()[1]
-                .name
-                .known()
-                .cloned(),
-            current_hz: 120,
-            max_hz: 144,
-        }]
+    let desktop = plans_for("amd_desktop");
+    assert!(
+        desktop
+            .optimized
+            .items
+            .iter()
+            .any(|item| item.tweak == "display.refresh-rate.max")
+            || desktop.optimized.skipped.iter().any(|skip| {
+                skip.tweak == "display.refresh-rate.max" && skip.reason == SkipReason::AlreadySet
+            }),
+        "the desktop profile must either offer the refresh-rate tweak or already have it"
+    );
+    assert!(
+        desktop
+            .checklist
+            .iter()
+            .all(|finding| !matches!(finding, Finding::RefreshBelowMax { .. })),
+        "refresh rate is a plan change now, not a manual check"
     );
     assert!(plans_for("virtual_machine")
         .checklist
@@ -454,6 +461,28 @@ fn the_checklist_shows_only_sure_findings() {
     assert!(!plans_for("laptop")
         .checklist
         .contains(&Finding::SingleMemoryModule));
+}
+
+#[test]
+fn memory_below_rated_and_dynamic_refresh_rate_are_checklist_findings() {
+    let mut desktop = profile("amd_desktop");
+    if let Probe::Known(modules) = &mut desktop.memory.modules {
+        for module in modules {
+            module.configured_speed_mts = Probe::Known(4800);
+            module.speed_mts = Probe::Known(6000);
+        }
+    }
+    if let Probe::Known(displays) = &mut desktop.displays {
+        displays[0].dynamic_refresh_rate = Probe::Known(true);
+    }
+    let found = findings(&desktop);
+    assert!(found.contains(&Finding::MemoryBelowRated {
+        configured_mts: 4800,
+        rated_mts: 6000,
+    }));
+    assert!(found
+        .iter()
+        .any(|finding| matches!(finding, Finding::DynamicRefreshRateOn { display: 0, .. })));
 }
 
 #[test]

@@ -418,14 +418,34 @@ pub fn build_plans(scan: &ScanResult, catalog: &Catalog, prefs: &Preferences) ->
     let all_in = build_plan(PlanKind::AllIn, scan, catalog, &context, &prefs.excluded);
     let ids =
         |plan: &Plan| -> BTreeSet<String> { plan.items.iter().map(|i| i.tweak.clone()).collect() };
+    let checklist = checklist_for(scan, &optimized, &all_in);
     Plans {
         scan_id: scan.scan_id.clone(),
         catalog_version: catalog.version,
         all_in_adds_nothing: ids(&optimized) == ids(&all_in),
         optimized,
         all_in,
-        checklist: findings(&scan.profile),
+        checklist,
     }
+}
+
+const REFRESH_TWEAK: &str = "display.refresh-rate.max";
+
+fn refresh_is_handled(plan: &Plan) -> bool {
+    plan.items.iter().any(|item| item.tweak == REFRESH_TWEAK)
+        || plan
+            .skipped
+            .iter()
+            .any(|skip| skip.tweak == REFRESH_TWEAK && skip.reason == SkipReason::AlreadySet)
+}
+
+/// Manual findings, minus a refresh-rate line the app itself can set.
+fn checklist_for(scan: &ScanResult, optimized: &Plan, all_in: &Plan) -> Vec<Finding> {
+    let mut found = findings(&scan.profile);
+    if refresh_is_handled(optimized) || refresh_is_handled(all_in) {
+        found.retain(|finding| !matches!(finding, Finding::RefreshBelowMax { .. }));
+    }
+    found
 }
 
 /// The plan `apply` would run: the chosen plan with its existing deselections

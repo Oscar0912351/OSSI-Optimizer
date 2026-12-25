@@ -88,7 +88,7 @@ export const en = {
       targets === settings ? `${settings}` : `${settings} · ${targets} ${targets === 1 ? "target" : "targets"}`,
     changes: (n: number) => (n === 1 ? "setting" : "settings"),
     selectedChanges: (n: number) => (n === 1 ? "setting selected" : "settings selected"),
-    optimizedSay: "Changes with no cost to security, features or stability.",
+    optimizedSay: "Performance changes. Some use more power. No cost to security, features or stability.",
     allInSay: "Everything that applies to this PC, including changes that cost security or features.",
     alreadyOptimized: "No recommended changes",
     alreadyOptimizedBody: "Every applicable setting in this plan is already in place on this PC.",
@@ -145,6 +145,10 @@ export const en = {
       `${name} is connected to the motherboard. Plug it into the graphics card instead.`,
     systemDiskIsHdd: "Windows runs from a hard disk. Moving it to an SSD is the largest speed-up this PC can get.",
     singleMemoryModule: "Only one memory module is installed. A second, matching module enables dual channel.",
+    memoryBelowRated: (configured: number, rated: number) =>
+      `Memory runs at ${configured} MT/s but the modules are rated for ${rated} MT/s. Turn on XMP or EXPO in the BIOS.`,
+    dynamicRefreshRateOn: (name: string) =>
+      `${name} uses Dynamic refresh rate. Windows can cap some games below the display's highest rate. Settings › System › Display › Advanced display.`,
     unnamedDisplay: "A display",
   },
   blocked: {
@@ -256,6 +260,7 @@ export const en = {
     coresLabel: "Cores",
     installed: "Installed",
     modulesLabel: "Modules",
+    rated: "rated",
     drive: "Drive",
     type: "Type",
     freeLabel: "Free",
@@ -1135,6 +1140,9 @@ export const en = {
     "privacy.telemetry-service.off": { title: "Telemetry service off", body: "The service that collects and sends diagnostic data stops. Windows Insider builds need it." },
     "comfort.accessibility-shortcuts.off": { title: "Sticky Keys shortcuts off", body: "Pressing Shift five times or holding it no longer opens a dialog in the middle of a game. The features themselves stay in Settings." },
     "comfort.menu-delay.short": { title: "Faster menus", body: "Menus open after 100 ms instead of 400." },
+    "background.delivery-optimization.no-peering": { title: "Delivery Optimization peering off", body: "This change is from an older catalogue. Undo still restores the original value." },
+    "background.diagnostic-data.required": { title: "Required diagnostic data only", body: "This change is from an older catalogue. Undo still restores the original value." },
+    "security.cpu-mitigations.off": { title: "CPU mitigations off", body: "This change is from an older catalogue. Undo still restores the original value." },
   } as Record<string, { title: string; body: string } | undefined>,
 } as const;
 

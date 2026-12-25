@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "scanned_at": "2026-12-05T12:00:00Z",
   "duration_ms": 450,
   "os": {
@@ -84,7 +84,10 @@
         "max_refresh_hz": {
           "known": 60
         },
-        "gpu": 0
+        "gpu": 0,
+        "dynamic_refresh_rate": {
+          "known": false
+        }
       }
     ]
   },

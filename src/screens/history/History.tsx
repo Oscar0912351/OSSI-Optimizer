@@ -84,6 +84,7 @@ export function History() {
   }
 
   const data = history.data;
+  const cleanups = data?.cleanups ?? [];
   if (history.error || !data) {
     return (
       <Sheet title={en.history.title} busy={!history.error}>
@@ -105,7 +106,7 @@ export function History() {
     );
   }
 
-  if (data.runs.length === 0 && data.cleanups.length === 0) {
+  if (data.runs.length === 0 && cleanups.length === 0) {
     return (
       <Under main>
         <button className="btn glass" onClick={() => void openTab("optimize")}>
@@ -159,11 +160,11 @@ export function History() {
               </li>
             ))}
           </ul>
-          {data.cleanups.length > 0 && (
+          {cleanups.length > 0 && (
             <>
-              <Group title={en.history.cleanups} note={data.cleanups.length} />
+              <Group title={en.history.cleanups} note={cleanups.length} />
               <ul>
-                {data.cleanups.map((record) => (
+                {cleanups.map((record) => (
                   <CleanupRow key={record.id} record={record} />
                 ))}
               </ul>

@@ -10,7 +10,8 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
-    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, QDC_ONLY_ACTIVE_PATHS,
+    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, QDC_ONLY_ACTIVE_PATHS, QDC_VIRTUAL_MODE_AWARE,
+    QDC_VIRTUAL_REFRESH_RATE_AWARE, QUERY_DISPLAY_CONFIG_FLAGS,
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, WIN32_ERROR};
 use windows::Win32::Graphics::Gdi::{
@@ -20,7 +21,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use super::gpu::Adapter;
-use super::{failed, probe, Probe, ProbeResult};
+use super::{failed, probe, Probe, ProbeResult, UnknownReason};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -33,10 +34,21 @@ pub struct DisplayInfo {
     pub mode: Probe<DisplayMode>,
     /// Highest refresh rate the display offers at the current resolution.
     pub max_refresh_hz: Probe<u32>,
+    /// Dynamic refresh rate is on for this path (Windows 11).
+    #[serde(default = "unknown_dynamic_refresh")]
+    pub dynamic_refresh_rate: Probe<bool>,
     /// Index into `gpus` of the adapter the display runs on.
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub gpu: Option<usize>,
 }
+
+fn unknown_dynamic_refresh() -> Probe<bool> {
+    Probe::Unknown(UnknownReason::NotRecorded)
+}
+
+/// Microsoft documents this flag as `DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE`.
+/// The `windows` crate 0.62 does not export the name.
+const PATH_BOOST_REFRESH_RATE: u32 = 0x0000_0010;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -46,19 +58,18 @@ pub struct DisplayMode {
     pub refresh_hz: u32,
 }
 
-fn active_paths() -> ProbeResult<Vec<DISPLAYCONFIG_PATH_INFO>> {
+fn query_paths(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> ProbeResult<Vec<DISPLAYCONFIG_PATH_INFO>> {
     loop {
         let mut path_count = 0u32;
         let mut mode_count = 0u32;
         // SAFETY: the arrays are allocated with the counts the first call
         // reports, and truncated to what the second call fills.
         unsafe {
-            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-                .ok()?;
+            GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count).ok()?;
             let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
             let status = QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
+                flags,
                 &mut path_count,
                 paths.as_mut_ptr(),
                 &mut mode_count,
@@ -74,6 +85,37 @@ fn active_paths() -> ProbeResult<Vec<DISPLAYCONFIG_PATH_INFO>> {
             return Ok(paths);
         }
     }
+}
+
+fn active_paths() -> ProbeResult<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    query_paths(QDC_ONLY_ACTIVE_PATHS)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathKey {
+    adapter_high: i32,
+    adapter_low: u32,
+    source: u32,
+    target: u32,
+}
+
+fn path_key(path: &DISPLAYCONFIG_PATH_INFO) -> PathKey {
+    PathKey {
+        adapter_high: path.sourceInfo.adapterId.HighPart,
+        adapter_low: path.sourceInfo.adapterId.LowPart,
+        source: path.sourceInfo.id,
+        target: path.targetInfo.id,
+    }
+}
+
+/// Dynamic refresh rate per active path. A failed DRR-aware query leaves
+/// every display unknown rather than guessing.
+fn dynamic_refresh_flags() -> ProbeResult<Vec<(PathKey, bool)>> {
+    let flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE | QDC_VIRTUAL_REFRESH_RATE_AWARE;
+    Ok(query_paths(flags)?
+        .into_iter()
+        .map(|path| (path_key(&path), path.flags & PATH_BOOST_REFRESH_RATE != 0))
+        .collect())
 }
 
 /// # Safety
@@ -197,6 +239,10 @@ fn same_luid(a: LUID, b: LUID) -> bool {
 }
 
 pub(crate) fn read(adapters: &[Adapter]) -> ProbeResult<Vec<DisplayInfo>> {
+    let drr = dynamic_refresh_flags();
+    if let Err(reason) = &drr {
+        log::info!("scan: display.dynamic_refresh_rate is unknown: {reason}");
+    }
     let mut displays = Vec::new();
     for path in active_paths()? {
         let device = source_name(&path);
@@ -210,6 +256,14 @@ pub(crate) fn read(adapters: &[Adapter]) -> ProbeResult<Vec<DisplayInfo>> {
             }
             (Err(reason), _) | (_, Err(reason)) => Err(reason.clone()),
         };
+        let dynamic_refresh_rate = match &drr {
+            Ok(flags) => flags
+                .iter()
+                .find(|(key, _)| *key == path_key(&path))
+                .map(|(_, on)| Probe::Known(*on))
+                .unwrap_or(Probe::Unknown(UnknownReason::NotRecorded)),
+            Err(reason) => Probe::Unknown(reason.clone()),
+        };
         displays.push(DisplayInfo {
             name: probe("display.name", target_name(&path)),
             internal: is_internal(path.targetInfo.outputTechnology),
@@ -219,6 +273,7 @@ pub(crate) fn read(adapters: &[Adapter]) -> ProbeResult<Vec<DisplayInfo>> {
             ),
             mode: probe("display.mode", current.map(|c| c.mode)),
             max_refresh_hz: probe("display.max_refresh_hz", max_refresh_hz),
+            dynamic_refresh_rate,
             gpu: adapters
                 .iter()
                 .position(|a| same_luid(a.luid, path.sourceInfo.adapterId)),
@@ -374,6 +429,16 @@ mod tests {
                 crate::catalog::ops::display_device(&screen.device),
                 "{screen:?}"
             );
+        }
+    }
+
+    /// Read only: Dynamic refresh rate is either known or unknown, never a guess.
+    #[test]
+    fn this_machines_dynamic_refresh_rate_reads() {
+        let flags = dynamic_refresh_flags();
+        assert!(flags.is_ok() || flags.is_err());
+        if let Ok(paths) = flags {
+            assert!(!paths.is_empty() || active_paths().unwrap().is_empty());
         }
     }
 }

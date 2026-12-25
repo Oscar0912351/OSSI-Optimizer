@@ -2,7 +2,7 @@
 
 A one-click optimizer for Windows 11. It scans the PC, builds two plans and applies the one you pick:
 
-- **Optimized:** changes with no cost to security, features or stability.
+- **Optimized:** performance changes. Some use more power. No cost to security, features or stability.
 - **All in:** every applicable change, including ones that cost security, features, power or heat, with the price shown before you confirm. Windows Update is never blocked.
 
 Scanning is read-only. When you choose Apply, every change is recorded before it is written and read back to verify it. Reversible changes can be undone from History; irreversible changes (such as removing apps) are marked before you confirm.

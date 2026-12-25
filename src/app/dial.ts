@@ -141,7 +141,7 @@ function historyDial(history: HistoryState): DialModel {
   if (history.open) return history.open.report ? reportDial(history.open.report) : QUIET;
   const data = history.data;
   if (!data || history.error) return QUIET;
-  if (data.runs.length === 0 && data.cleanups.length === 0) {
+  if (data.runs.length === 0 && (data.cleanups ?? []).length === 0) {
     return { layout: "center", tone: "dark", center: { kind: "message", title: en.history.emptyTitle, meta: en.history.emptyBody }, label: en.history.emptyTitle };
   }
   const owned = Object.values(data.owned).filter((o) => o !== undefined);
@@ -278,8 +278,11 @@ function restoreDial(restore: RestoreState): DialModel {
   };
 }
 
-function pcDial(scan: ScanResult_Serialize | null): DialModel {
+function pcDial(scan: ScanResult_Serialize | null, scanThisPc: () => void, canScan: boolean): DialModel {
   if (!scan) {
+    if (canScan) {
+      return { layout: "center", tone: "ember", full: "ember", center: { kind: "action", title: en.idle.cta, meta: en.idle.meta, run: scanThisPc }, label: en.idle.cta };
+    }
     return { layout: "center", tone: "dark", center: { kind: "message", title: en.profile.notScanned, meta: en.profile.notScannedBody }, label: en.profile.notScanned };
   }
   const total = SCAN_STEPS.length;
@@ -431,7 +434,10 @@ export function dialOf(
   if (state.page === "startup") return startupDial(state.autostart);
   if (state.page === "cleanup") return cleanupDial(state.cleanup, scanCleanup);
   if (state.page === "restore") return restoreDial(state.restore);
-  if (state.page === "pc") return pcDial(state.lastScan);
+  if (state.page === "pc") {
+    const canScan = state.screen.name === "idle" || state.screen.name === "plan_ready" || state.screen.name === "report";
+    return pcDial(state.lastScan, scanThisPc, canScan);
+  }
   if (state.page === "settings") return offDial("dark", en.settings.title);
   return screenDial(state.screen, scanThisPc);
 }
