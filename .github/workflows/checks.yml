@@ -120,7 +120,9 @@ jobs:
         run: |
           npm run build
           if (Test-Path dist/tests) { throw "dist/ must not contain test harness files" }
-          if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__" -Quiet) {
+          # No -Quiet: with several input files Select-String returns one bool
+          # per file, so an array of false values is still truthy in PowerShell.
+          if (Get-ChildItem -Path dist -Recurse -File | Select-String -Pattern "__OSSI_TEST__") {
             throw "dist/ must not contain test harness globals"
           }
 
