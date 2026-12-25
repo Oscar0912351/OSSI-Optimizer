@@ -59,7 +59,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Rust tests (unit & safe integration, no VM writes)
-        run: cargo test --workspace
+        # vm_write only holds #[ignore] VM-write tests (manual VM gate) and its
+        # binary needs a DLL that GitHub's Server runner does not ship; run the
+        # unit/bin suites and the read-only integration tests explicitly.
+        run: |
+          cargo test --workspace --lib --bins
+          cargo test -p ossi-engine --test profiles --test scan
 
       - name: Verify generated IPC bindings are up to date
         shell: pwsh
