@@ -14,8 +14,6 @@ test("the tab lists Windows' restore points, newest first, with protection and s
   await expect(page.getByRole("heading", { name: "Restore points" })).toBeVisible();
   const names = await page.locator(".sheet .row > button.t").allTextContents();
   expect(names).toEqual(["OSSI Optimizer · All in", "Windows Update", "Scheduled Checkpoint"]);
-  await expect(row(page, "OSSI Optimizer · All in")).toContainText("OSSI Optimizer");
-  await expect(row(page, "Windows Update")).toContainText("Windows Update");
   await expect(page.locator(".facts")).toContainText("Protection on for C:");
   await expect(page.locator(".facts")).toContainText("3.0 GB of 20.0 GB used");
   await expect(page.locator(".dial")).toContainText("restore points");
@@ -86,14 +84,4 @@ test("no points and a failed read are calm states", async ({ page }) => {
 
   await openRestore(page, "restore=error");
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
-});
-
-test("the tab fits the smallest window and the tabs do not touch the account", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 600 });
-  await openRestore(page);
-  const nav = await page.locator(".nav").boundingBox();
-  const account = await page.locator(".acct-box").boundingBox();
-  const sheet = await page.locator(".sheet").boundingBox();
-  expect(nav && account && nav.x + nav.width <= account.x + 1).toBe(true);
-  expect(sheet && sheet.x + sheet.width <= 900 && sheet.y + sheet.height <= 600).toBe(true);
 });

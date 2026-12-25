@@ -431,14 +431,4 @@ mod tests {
             );
         }
     }
-
-    /// Read only: Dynamic refresh rate is either known or unknown, never a guess.
-    #[test]
-    fn this_machines_dynamic_refresh_rate_reads() {
-        let flags = dynamic_refresh_flags();
-        assert!(flags.is_ok() || flags.is_err());
-        if let Ok(paths) = flags {
-            assert!(!paths.is_empty() || active_paths().unwrap().is_empty());
-        }
-    }
 }

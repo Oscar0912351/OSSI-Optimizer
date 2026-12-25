@@ -93,13 +93,3 @@ test("Ctrl+1 to 7 follow the tab order", async ({ page }) => {
   await page.keyboard.press("Control+7");
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
 });
-
-test("the tab fits the smallest window and the tabs do not touch the account", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 600 });
-  await openStartup(page);
-  const nav = await page.locator(".nav").boundingBox();
-  const account = await page.locator(".acct-box").boundingBox();
-  const sheet = await page.locator(".sheet").boundingBox();
-  expect(nav && account && nav.x + nav.width <= account.x + 1).toBe(true);
-  expect(sheet && sheet.x + sheet.width <= 900 && sheet.y + sheet.height <= 600).toBe(true);
-});

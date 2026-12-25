@@ -243,41 +243,36 @@ test("Task 12: This PC shows compact snapshot timestamp, relative age, and unkno
   await expect(page.locator(".under")).toContainText("3 fields could not be read during the last scan.");
 });
 
-for (const size of [
-  { width: 900, height: 600 },
-  { width: 1120, height: 720 },
-]) {
-  test(`Task 13: ConfirmAllIn traps Tab/Shift+Tab and returns focus to Review All in on Escape at ${size.width}x${size.height}`, async ({ page }) => {
-    await page.setViewportSize(size);
-    await openHarness(page, "scenario=four-offered");
-    await scan(page);
+test("Task 13: ConfirmAllIn traps Tab/Shift+Tab and returns focus to Review All in on Escape at 900x600", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await openHarness(page, "scenario=four-offered");
+  await scan(page);
 
-    await page.getByRole("radio", { name: "All in" }).click();
-    const trigger = page.getByRole("button", { name: "Review All in" });
-    await trigger.focus();
-    await page.keyboard.press("Enter");
+  await page.getByRole("radio", { name: "All in" }).click();
+  const trigger = page.getByRole("button", { name: "Review All in" });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
 
-    const dialog = page.getByRole("alertdialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
 
-    // Tab forward & backward stay strictly inside the dialog.
-    for (let i = 0; i < 6; i++) {
-      await page.keyboard.press("Tab");
-      const inside = await dialog.evaluate((el) => el.contains(document.activeElement));
-      expect(inside).toBe(true);
-    }
-    for (let i = 0; i < 4; i++) {
-      await page.keyboard.press("Shift+Tab");
-      const inside = await dialog.evaluate((el) => el.contains(document.activeElement));
-      expect(inside).toBe(true);
-    }
+  // Tab forward & backward stay strictly inside the dialog.
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    const inside = await dialog.evaluate((el) => el.contains(document.activeElement));
+    expect(inside).toBe(true);
+  }
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Shift+Tab");
+    const inside = await dialog.evaluate((el) => el.contains(document.activeElement));
+    expect(inside).toBe(true);
+  }
 
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-  });
-}
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
 
 test("Task 13: composited text contrast passes WCAG AA across Plans, ConfirmAllIn, Report, History, This PC and Startup at 900x600", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });

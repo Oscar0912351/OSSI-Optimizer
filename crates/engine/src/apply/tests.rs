@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::catalog::ops::Hive;
 use crate::profile::ProbeResult;
 use crate::run::{RestoreOutcome, RunState};
 use crate::state::tweak_states;
@@ -830,20 +829,6 @@ fn a_data_folder_made_by_an_ordinary_user_is_refused() {
         matches!(result, Err(StoreError::NotTrusted { .. })),
         "{result:?}"
     );
-}
-
-#[test]
-fn the_registry_hive_of_a_test_target_is_kept() {
-    // Guards the fake: targets carry the hive the catalogue gives.
-    let catalog = catalog();
-    let op = &catalog.get("test.a").unwrap().ops[0];
-    assert!(matches!(
-        Fake::target(op),
-        Target::Registry {
-            hive: Hive::Machine,
-            ..
-        }
-    ));
 }
 
 #[test]

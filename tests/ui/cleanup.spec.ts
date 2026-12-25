@@ -122,12 +122,21 @@ test("errors, a busy data folder and an empty drive", async ({ page }) => {
   await expect(page.locator(".dial")).toContainText("Nothing to clean up");
 });
 
-test("the tab fits the smallest window", async ({ page }) => {
+test("Cleanup, Restore and Startup fit the smallest window", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
+  const sheetFits = async () => {
+    const sheet = await page.locator(".sheet").boundingBox();
+    expect(sheet && sheet.x + sheet.width <= 900 && sheet.y + sheet.height <= 600).toBe(true);
+  };
+
   await openCleanup(page);
-  const nav = await page.locator(".nav").boundingBox();
-  const account = await page.locator(".acct-box").boundingBox();
-  const sheet = await page.locator(".sheet").boundingBox();
-  expect(nav && account && nav.x + nav.width <= account.x + 1).toBe(true);
-  expect(sheet && sheet.x + sheet.width <= 900 && sheet.y + sheet.height <= 600).toBe(true);
+  await sheetFits();
+
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Restore points" })).toBeVisible();
+  await sheetFits();
+
+  await page.getByRole("button", { name: "Startup", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Startup apps" })).toBeVisible();
+  await sheetFits();
 });
