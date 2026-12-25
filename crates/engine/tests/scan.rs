@@ -10,9 +10,7 @@ use ossi_engine::state::TweakState;
 /// Run a scan, or skip when the host is Windows Server (GitHub's windows-latest).
 /// The product only supports Windows 11 workstation, so the scan rejects Server
 /// before any data is read; there is nothing for these tests to assert there.
-fn run(
-    on_progress: impl FnMut(ScanProgress),
-) -> Option<ScanResult> {
+fn run(on_progress: impl FnMut(ScanProgress)) -> Option<ScanResult> {
     match scan(&Catalog::embedded().unwrap(), on_progress) {
         Ok(result) => Some(result),
         Err(ScanError::Unsupported { reasons }) if reasons == [Unsupported::Server] => {
