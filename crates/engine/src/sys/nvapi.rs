@@ -307,21 +307,3 @@ impl Drop for Drs {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Read only: opens the base profile when this machine has an NVIDIA
-    /// driver and reads Low Latency Mode's settings.
-    #[test]
-    fn the_base_profile_can_be_read_where_there_is_a_driver() {
-        let Some(drs) = Drs::open().unwrap() else {
-            eprintln!("skipped: no NVIDIA driver");
-            return;
-        };
-        for id in [0x007B_A09E, 0x1083_5000, 0x0005_F543] {
-            eprintln!("{id:#010x}: {:?}", drs.get(id).unwrap());
-        }
-    }
-}

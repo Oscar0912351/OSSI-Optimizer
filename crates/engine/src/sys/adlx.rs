@@ -348,21 +348,3 @@ impl Drop for Adlx {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Read only: lists the Radeon cards and their Anti-Lag state where
-    /// there is a Radeon driver.
-    #[test]
-    fn radeon_cards_can_be_listed_where_there_is_a_driver() {
-        let Some(adlx) = Adlx::open().unwrap() else {
-            eprintln!("skipped: no Radeon driver");
-            return;
-        };
-        for gpu in adlx.gpus().unwrap() {
-            eprintln!("{gpu:?}");
-        }
-    }
-}

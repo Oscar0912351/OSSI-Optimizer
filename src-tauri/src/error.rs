@@ -47,21 +47,6 @@ impl<T> Context<T> for Result<T, tauri::Error> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn context_is_part_of_the_message() {
-        let error = Err::<(), _>(tauri::Error::WindowNotFound)
-            .context("Opening the main window")
-            .unwrap_err();
-        assert_eq!(error.code(), "tauri");
-        assert!(error.to_string().starts_with("Opening the main window: "));
-        assert!(error.chain().starts_with(&error.to_string()));
-    }
-}
-
 /// What a command returns when it fails. The engine's own errors keep
 /// their shape, so the UI can tell them apart.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, thiserror::Error)]
@@ -151,5 +136,20 @@ impl From<tauri::Error> for CommandError {
         Self::Internal {
             message: error.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_is_part_of_the_message() {
+        let error = Err::<(), _>(tauri::Error::WindowNotFound)
+            .context("Opening the main window")
+            .unwrap_err();
+        assert_eq!(error.code(), "tauri");
+        assert!(error.to_string().starts_with("Opening the main window: "));
+        assert!(error.chain().starts_with(&error.to_string()));
     }
 }

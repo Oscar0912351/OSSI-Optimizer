@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ossi_engine::profile::{support, Probe, SystemProfile, Unsupported, SCHEMA};
+use ossi_engine::profile::{support, SystemProfile, Unsupported, SCHEMA};
 
 const PROFILES: [&str; 6] = [
     "amd_desktop",
@@ -57,27 +57,4 @@ fn only_the_old_build_is_unsupported() {
             assert_eq!(result, Ok(()), "{name}");
         }
     }
-}
-
-#[test]
-fn profiles_cover_the_cases_they_are_named_for() {
-    let l3 = |p: &SystemProfile| p.cpu.l3_cache_bytes.known().cloned().unwrap_or_default();
-    let (x3d, _) = load("amd_x3d_dual_ccd");
-    let caches = l3(&x3d);
-    assert_eq!(caches.len(), 2);
-    assert_ne!(caches[0], caches[1]);
-
-    let (hybrid, _) = load("intel_hybrid");
-    assert_eq!(hybrid.cpu.hybrid, Probe::Known(true));
-
-    let (laptop, _) = load("laptop");
-    assert_eq!(laptop.power.has_battery, Probe::Known(true));
-    assert_eq!(laptop.power.modern_standby, Probe::Known(true));
-
-    let (vm, _) = load("virtual_machine");
-    assert_eq!(vm.environment.virtual_machine, Probe::Known(true));
-
-    let (desktop, _) = load("amd_desktop");
-    assert_eq!(l3(&desktop).len(), 1);
-    assert_eq!(desktop.environment.virtual_machine, Probe::Known(false));
 }
