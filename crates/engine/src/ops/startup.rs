@@ -287,6 +287,7 @@ fn services(windows_dir: &str) -> (Vec<String>, Vec<String>) {
         .unwrap_or_default();
     let mut publishers = Vec::new();
     let mut dirs = Vec::new();
+    let mut files = Vec::new();
     for name in names {
         let path = format!(r"{SERVICES}\{name}");
         let image = match registry::read_value(HKEY_LOCAL_MACHINE, &path, "ImagePath") {
@@ -300,7 +301,12 @@ fn services(windows_dir: &str) -> (Vec<String>, Vec<String>) {
         if file_lower.starts_with(windows_dir) || !Path::new(&file).is_file() {
             continue;
         }
-        let signer = signature::signer(&file);
+        files.push(file);
+    }
+    // Each signature check reads the file and its certificate chain; run them
+    // together so the list costs one file's time instead of all of them.
+    let signers = signature::signers(&files);
+    for (file, signer) in files.into_iter().zip(signers) {
         if signer
             .as_deref()
             .is_some_and(|s| company(s).starts_with("microsoft"))
@@ -388,18 +394,77 @@ pub(crate) struct Listed {
     pub(crate) kept: Option<Kept>,
 }
 
+/// A startup entry whose program signer is not resolved yet.
+struct Pending {
+    name: String,
+    display: String,
+    program: Option<String>,
+    /// Index in the batch's signer list, or `None` when the program is
+    /// missing or not a file (and therefore unsigned).
+    signer_slot: Option<usize>,
+}
+
+impl Pending {
+    fn new(
+        name: String,
+        display: String,
+        program: Option<String>,
+        paths: &mut Vec<String>,
+    ) -> Self {
+        let signer_slot = program
+            .as_deref()
+            .filter(|p| Path::new(p).is_file())
+            .map(|p| {
+                paths.push(p.to_owned());
+                paths.len() - 1
+            });
+        Self {
+            name,
+            display,
+            program,
+            signer_slot,
+        }
+    }
+}
+
+/// Resolve every pending entry's signer in one parallel batch, then build the
+/// listed entries in the same order.
+fn listed_all(
+    source: &Source,
+    approvals: &[(String, RegValue)],
+    pending: Vec<Pending>,
+    paths: &[String],
+    exceptions: &Exceptions,
+) -> Vec<Listed> {
+    let mut verified = signature::signers(paths);
+    pending
+        .into_iter()
+        .map(
+            |Pending {
+                 name,
+                 display,
+                 program,
+                 signer_slot,
+             }| {
+                let publisher =
+                    signer_slot.and_then(|slot| verified.get_mut(slot).and_then(Option::take));
+                entry(
+                    source, approvals, &name, &display, program, publisher, exceptions,
+                )
+            },
+        )
+        .collect()
+}
+
 fn entry(
     source: &Source,
     approvals: &[(String, RegValue)],
     name: &str,
     display: &str,
     program: Option<String>,
+    publisher: Option<String>,
     exceptions: &Exceptions,
 ) -> Listed {
-    let publisher = program
-        .as_deref()
-        .filter(|p| Path::new(p).is_file())
-        .and_then(signature::signer);
     let kept = exceptions.kept_because(program.as_deref(), publisher.as_deref());
     let state = approvals
         .iter()
@@ -426,24 +491,18 @@ fn run_entries(
 ) -> ProbeResult<Vec<Listed>> {
     let approvals = approvals(source);
     let values = registry::values(root, key)?.unwrap_or_default();
-    Ok(values
-        .into_iter()
-        .filter_map(|(name, value)| {
-            let command = match value {
-                RegValue::String(c) => c,
-                RegValue::ExpandString(c) => shell::expand(&c),
-                _ => return None,
-            };
-            Some(entry(
-                source,
-                &approvals,
-                &name,
-                &name,
-                program(&command),
-                exceptions,
-            ))
-        })
-        .collect())
+    let mut pending = Vec::new();
+    let mut paths = Vec::new();
+    for (name, value) in values {
+        let command = match value {
+            RegValue::String(c) => c,
+            RegValue::ExpandString(c) => shell::expand(&c),
+            _ => continue,
+        };
+        let program = program(&command);
+        pending.push(Pending::new(name.clone(), name, program, &mut paths));
+    }
+    Ok(listed_all(source, &approvals, pending, &paths, exceptions))
 }
 
 /// The program a file in a Startup folder starts: a shortcut's target, or
@@ -465,25 +524,27 @@ fn folder_entries(folder: &str, source: &Source, exceptions: &Exceptions) -> Vec
     let Ok(files) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    files
-        .flatten()
-        .filter_map(|file| {
-            let path = file.path();
-            let name = path.file_name()?.to_str()?.to_owned();
-            if name.eq_ignore_ascii_case("desktop.ini") || !path.is_file() {
-                return None;
-            }
-            let display = path.file_stem()?.to_str()?.to_owned();
-            Some(entry(
-                source,
-                &approvals,
-                &name,
-                &display,
-                folder_program(&path),
-                exceptions,
-            ))
-        })
-        .collect()
+    let mut pending = Vec::new();
+    let mut paths = Vec::new();
+    for file in files.flatten() {
+        let path = file.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("desktop.ini") || !path.is_file() {
+            continue;
+        }
+        let Some(display) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        pending.push(Pending::new(
+            name,
+            display,
+            folder_program(&path),
+            &mut paths,
+        ));
+    }
+    listed_all(source, &approvals, pending, &paths, exceptions)
 }
 
 /// The `StartupApproved` key and root an entry's state is kept under, for
