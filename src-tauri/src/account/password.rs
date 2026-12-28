@@ -169,6 +169,9 @@ impl Account {
     }
 
     pub fn password_sign_in(&self, email: &str, password: &str) -> SignInStep {
+        if self.ensure_interactive().is_err() {
+            return failed(SignInError::Failed);
+        }
         lock(self).pending = None;
         if !self.guest() {
             return failed(SignInError::Failed);
@@ -184,6 +187,9 @@ impl Account {
 
     /// The code from the verification email, with the kept email and password.
     pub fn verify_email(&self, code: &str) -> SignInStep {
+        if self.ensure_interactive().is_err() {
+            return failed(SignInError::Failed);
+        }
         match self.pending() {
             Some(Pending::Credentials {
                 email,
@@ -195,6 +201,9 @@ impl Account {
     }
 
     pub fn accept_terms(&self) -> SignInStep {
+        if self.ensure_interactive().is_err() {
+            return failed(SignInError::Failed);
+        }
         match self.pending() {
             Some(Pending::Credentials {
                 email,
@@ -208,6 +217,9 @@ impl Account {
     /// A new code to the kept email. Central answers the same whether or not
     /// the account exists, so only "not reached" is an error.
     pub fn resend_code(&self) -> Result<(), String> {
+        if self.ensure_interactive().is_err() {
+            return Err("sign-in is not available for this Windows account".to_owned());
+        }
         let Some(Pending::Credentials {
             email, password, ..
         }) = self.pending()
@@ -230,6 +242,9 @@ impl Account {
     }
 
     pub fn two_factor(&self, code: &str, backup: bool) -> SignInStep {
+        if self.ensure_interactive().is_err() {
+            return failed(SignInError::Failed);
+        }
         let Some(Pending::TwoFactor { token, since }) = self.pending() else {
             return failed(SignInError::Expired);
         };
@@ -268,6 +283,9 @@ impl Account {
         password: &str,
         accept_terms: bool,
     ) -> SignInStep {
+        if self.ensure_interactive().is_err() {
+            return failed(SignInError::Failed);
+        }
         lock(self).pending = None;
         if !self.guest() {
             return failed(SignInError::Failed);
@@ -304,6 +322,9 @@ impl Account {
     }
 
     pub fn cancel_password_sign_in(&self) {
+        if self.ensure_interactive().is_err() {
+            return;
+        }
         lock(self).pending = None;
     }
 

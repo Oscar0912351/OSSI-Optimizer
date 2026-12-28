@@ -91,10 +91,9 @@ pub(crate) fn service_file(image_path: &str, windows_dir: &str) -> Option<String
     let text = image_path.trim();
     let text = text.strip_prefix(r"\??\").unwrap_or(text);
     // Unquoted paths with spaces end at the program's extension.
-    let lowered = text.to_lowercase();
-    let end = [".exe", ".sys"]
+    let end = [b".exe".as_slice(), b".sys".as_slice()]
         .iter()
-        .filter_map(|ext| lowered.find(ext).map(|i| i + ext.len()))
+        .filter_map(|ext| suffix_end(text, ext))
         .min();
     let path = match end {
         Some(end) if !text.starts_with('"') => text[..end].to_owned(),
@@ -340,6 +339,23 @@ impl Exceptions {
     }
 }
 
+/// The end of an ASCII suffix, matched without regard to ASCII case on the
+/// original text. Lowercasing first would shift byte positions for
+/// characters such as `İ` and `K`.
+fn suffix_end(text: &str, suffix: &[u8]) -> Option<usize> {
+    let bytes = text.as_bytes();
+    for (start, _) in text.char_indices() {
+        let end = start.checked_add(suffix.len())?;
+        if bytes
+            .get(start..end)
+            .is_some_and(|part| part.eq_ignore_ascii_case(suffix))
+        {
+            return Some(end);
+        }
+    }
+    None
+}
+
 /// The program a Run command starts: the quoted part, or everything up to
 /// and including `.exe`, or the first word.
 pub(crate) fn program(command: &str) -> Option<String> {
@@ -351,9 +367,8 @@ pub(crate) fn program(command: &str) -> Option<String> {
             .map(str::to_owned)
             .filter(|p| !p.is_empty());
     }
-    let lowered = command.to_lowercase();
-    if let Some(end) = lowered.find(".exe") {
-        return Some(command[..end + 4].to_owned());
+    if let Some(end) = suffix_end(command, b".exe") {
+        return Some(command[..end].to_owned());
     }
     command.split_whitespace().next().map(str::to_owned)
 }
@@ -669,6 +684,21 @@ mod tests {
         );
         assert_eq!(program("rundll32 shell32.dll").as_deref(), Some("rundll32"));
         assert_eq!(program("  "), None);
+    }
+
+    #[test]
+    fn a_lowercase_expansion_does_not_move_the_exe_end() {
+        assert_eq!(program("İ.exe").as_deref(), Some("İ.exe"));
+        assert_eq!(program("İ.EXE --tray").as_deref(), Some("İ.EXE"));
+    }
+
+    #[test]
+    fn a_lowercase_contraction_does_not_move_the_exe_end() {
+        assert_eq!(program("K.exe").as_deref(), Some("K.exe"));
+        assert_eq!(
+            program(r"C:\Tools\K.EXE -silent").as_deref(),
+            Some(r"C:\Tools\K.EXE")
+        );
     }
 
     #[test]

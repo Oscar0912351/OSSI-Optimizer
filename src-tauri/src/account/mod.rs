@@ -97,11 +97,26 @@ struct Inner {
     pending: Option<password::Pending>,
 }
 
-#[derive(Default)]
-pub struct Account(Mutex<Inner>);
+pub struct Account {
+    inner: Mutex<Inner>,
+    /// Tests choose what `process_is_interactive_user` would answer; the app
+    /// reads the real Windows session.
+    #[cfg(test)]
+    interactive: Option<bool>,
+}
+
+impl Default for Account {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            #[cfg(test)]
+            interactive: None,
+        }
+    }
+}
 
 fn lock(account: &Account) -> MutexGuard<'_, Inner> {
-    account.0.lock().unwrap_or_else(PoisonError::into_inner)
+    account.inner.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Deserialize)]
@@ -223,12 +238,38 @@ impl Account {
         status
     }
 
+    fn interactive(&self) -> Option<bool> {
+        #[cfg(test)]
+        if let Some(value) = self.interactive {
+            return Some(value);
+        }
+        engine_interactive()
+    }
+
+    /// `Err` when another administrator approved UAC (08 §3.3): the browser
+    /// would belong to the user at the machine and the tokens to the other
+    /// account. Nothing is sent or changed; the status says why.
+    pub(crate) fn ensure_interactive(&self) -> Result<(), AccountStatus> {
+        if self.interactive() == Some(false) {
+            let reason = UnavailableReason::OtherAccount;
+            return Err(self.set(AccountStatus::Unavailable { reason }));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_interactive(value: Option<bool>) -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            interactive: value,
+        }
+    }
+
     /// Once at start, on a background thread (08 §3.4): the stored sign-in is
     /// refreshed and read again. Returns the status and a notice for the UI.
     pub fn start(&self) -> (AccountStatus, Option<AccountNotice>) {
-        if engine_interactive() == Some(false) {
-            let reason = UnavailableReason::OtherAccount;
-            return (self.set(AccountStatus::Unavailable { reason }), None);
+        if let Err(status) = self.ensure_interactive() {
+            return (status, None);
         }
         let Some(saved) = store::load() else {
             return (self.set(AccountStatus::Guest), None);
@@ -310,6 +351,9 @@ impl Account {
         provider: Option<Provider>,
         on_waiting: impl FnOnce(AccountStatus),
     ) -> (AccountStatus, Option<AccountNotice>) {
+        if let Err(status) = self.ensure_interactive() {
+            return (status, None);
+        }
         if matches!(
             self.status(),
             AccountStatus::Unavailable { .. } | AccountStatus::SigningIn { .. }
@@ -392,6 +436,9 @@ impl Account {
     }
 
     pub fn cancel_sign_in(&self) {
+        if self.ensure_interactive().is_err() {
+            return;
+        }
         if let Some(cancel) = &lock(self).cancel {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -405,6 +452,9 @@ impl Account {
     /// Ends the session in Central too (08 §3.6). The file goes, also when
     /// Central cannot be reached.
     pub fn sign_out(&self) -> (AccountStatus, Option<AccountNotice>) {
+        if let Err(status) = self.ensure_interactive() {
+            return (status, None);
+        }
         let token = {
             let mut inner = lock(self);
             inner.pending = None;
@@ -442,5 +492,96 @@ fn engine_interactive() -> Option<bool> {
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unavailable() -> AccountStatus {
+        AccountStatus::Unavailable {
+            reason: UnavailableReason::OtherAccount,
+        }
+    }
+
+    #[test]
+    fn another_administrator_blocks_password_steps_without_network() {
+        let account = Account::with_interactive(Some(false));
+        assert_eq!(
+            account.verify_email("123456"),
+            SignInStep::Failed {
+                reason: password::SignInError::Failed,
+                message: None
+            }
+        );
+        assert_eq!(account.status(), unavailable());
+
+        let account = Account::with_interactive(Some(false));
+        assert_eq!(
+            account.accept_terms(),
+            SignInStep::Failed {
+                reason: password::SignInError::Failed,
+                message: None
+            }
+        );
+        assert_eq!(account.status(), unavailable());
+
+        let account = Account::with_interactive(Some(false));
+        assert_eq!(
+            account.two_factor("123456", false),
+            SignInStep::Failed {
+                reason: password::SignInError::Failed,
+                message: None
+            }
+        );
+        assert_eq!(account.status(), unavailable());
+
+        let account = Account::with_interactive(Some(false));
+        assert!(account.resend_code().is_err());
+        assert_eq!(account.status(), unavailable());
+
+        let account = Account::with_interactive(Some(false));
+        account.cancel_sign_in();
+        assert_eq!(account.status(), unavailable());
+
+        let account = Account::with_interactive(Some(false));
+        account.cancel_password_sign_in();
+        assert_eq!(account.status(), unavailable());
+    }
+
+    #[test]
+    fn another_administrator_blocks_sign_in_and_sign_out() {
+        let account = Account::with_interactive(Some(false));
+        let (status, notice) = account.sign_in(false, None, |_| {
+            panic!("the browser must not be opened for another Windows account");
+        });
+        assert_eq!(status, unavailable());
+        assert!(notice.is_none());
+        assert_eq!(account.status(), unavailable());
+
+        let (status, notice) = account.sign_out();
+        assert_eq!(status, unavailable());
+        assert!(notice.is_none());
+        assert_eq!(account.status(), unavailable());
+    }
+
+    #[test]
+    fn another_administrator_blocks_password_sign_in_and_creation() {
+        let blocked = SignInStep::Failed {
+            reason: password::SignInError::Failed,
+            message: None,
+        };
+        let account = Account::with_interactive(Some(false));
+        assert_eq!(
+            account.password_sign_in("a@b.dk", "secret"),
+            blocked.clone()
+        );
+        assert_eq!(account.status(), unavailable());
+        assert_eq!(
+            account.create_account("user", "a@b.dk", "secret", true),
+            blocked
+        );
+        assert_eq!(account.status(), unavailable());
     }
 }

@@ -22,6 +22,16 @@ pub fn announce(
     status
 }
 
+/// Tells the UI when a command found the account unavailable for this
+/// Windows account (08 §3.3), so the screen changes even though the step
+/// itself was refused.
+fn announce_unavailable(app: &AppHandle, account: &Account) {
+    let status = account.status();
+    if matches!(status, AccountStatus::Unavailable { .. }) {
+        announce(app, status, None);
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn account_status(account: State<'_, Account>) -> AccountStatus {
@@ -54,8 +64,9 @@ pub async fn sign_in(
 
 #[tauri::command]
 #[specta::specta]
-pub fn cancel_sign_in(account: State<'_, Account>) {
+pub fn cancel_sign_in(app: AppHandle, account: State<'_, Account>) {
     account.cancel_sign_in();
+    announce_unavailable(&app, &account);
 }
 
 #[tauri::command]
@@ -87,8 +98,12 @@ async fn step(
     run: impl FnOnce(&Account) -> SignInStep + Send + 'static,
 ) -> Result<SignInStep, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let step = run(&app.state::<Account>());
-        if let SignInStep::Done { status } = &step {
+        let account = app.state::<Account>();
+        let step = run(&account);
+        let status = account.status();
+        if matches!(status, AccountStatus::Unavailable { .. }) {
+            announce(&app, status, None);
+        } else if let SignInStep::Done { status } = &step {
             announce(&app, status.clone(), None);
         }
         step
@@ -138,12 +153,17 @@ pub async fn verify_email(app: AppHandle, code: String) -> Result<SignInStep, Co
 #[tauri::command]
 #[specta::specta]
 pub async fn resend_code(app: AppHandle) -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Account>().resend_code())
-        .await
-        .map_err(|error| CommandError::Internal {
-            message: error.to_string(),
-        })?
-        .map_err(|message| CommandError::Internal { message })
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let account = app.state::<Account>();
+        let sent = account.resend_code();
+        announce_unavailable(&app, &account);
+        sent
+    })
+    .await
+    .map_err(|error| CommandError::Internal {
+        message: error.to_string(),
+    })?;
+    result.map_err(|message| CommandError::Internal { message })
 }
 
 #[tauri::command]
@@ -166,6 +186,7 @@ pub async fn two_factor(
 /// Forgets a password sign-in that waits for a code, the terms or 2FA.
 #[tauri::command]
 #[specta::specta]
-pub fn cancel_password_sign_in(account: State<'_, Account>) {
+pub fn cancel_password_sign_in(app: AppHandle, account: State<'_, Account>) {
     account.cancel_password_sign_in();
+    announce_unavailable(&app, &account);
 }
