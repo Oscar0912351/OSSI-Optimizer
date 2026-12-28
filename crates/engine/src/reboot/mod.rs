@@ -120,7 +120,13 @@ fn read_back(
         match found {
             Some(read) if op.matches(read) => {}
             Some(_) if sys.in_progress(op, &snap.target) => reading.in_progress = true,
-            _ => reading.changed.push(o),
+            Some(_) => reading.changed.push(o),
+            None => {
+                return Err(UnknownReason::Failed(format!(
+                    "the place for operation {} no longer exists",
+                    snap.op
+                )))
+            }
         }
     }
     Ok(reading)
@@ -280,14 +286,11 @@ pub fn confirm(
     }
 
     let run = &mut runs[r];
-    if run.state == RunState::PendingReboot
-        && !run
-            .items
-            .iter()
-            .any(|i| i.status == ItemStatus::PendingReboot)
-    {
-        run.state = RunState::Completed;
-        if restarted {
+    if !run.is_waiting() {
+        if run.state == RunState::PendingReboot {
+            run.state = RunState::Completed;
+        }
+        if restarted && run.confirmed_at.is_none() && run.state == RunState::Completed {
             run.confirmed_at = Some(now);
         }
     }
@@ -302,11 +305,7 @@ pub fn confirm(
 /// The newest run that still waits for something: a restart, a sign-out or
 /// Windows finishing (05 §8.3). This is what the app confirms when it opens.
 pub fn waiting(store: &Store) -> Result<Option<Run>, ApplyError> {
-    Ok(store
-        .runs()?
-        .into_iter()
-        .rev()
-        .find(|run| run.items.iter().any(|i| i.status.is_pending())))
+    Ok(store.runs()?.into_iter().rev().find(|run| run.is_waiting()))
 }
 
 /// Turns the one-time task for a run waiting for a restart on or off
@@ -322,7 +321,7 @@ pub fn set_reopen(
     let mut run = store.run(run_id)?.ok_or_else(|| ApplyError::UnknownRun {
         id: run_id.to_owned(),
     })?;
-    if run.state != RunState::PendingReboot {
+    if !run.needs_restart() {
         return Err(ApplyError::NotWaitingForRestart {
             run: run_id.to_owned(),
         });
@@ -365,7 +364,7 @@ pub fn set_reopen(
 pub fn tidy(store: &Store, reopener: &mut impl Reopener) -> Result<(), ApplyError> {
     let _lock = store.lock()?;
     let runs = store.runs()?;
-    if runs.iter().any(|r| r.state == RunState::PendingReboot) {
+    if runs.iter().any(|r| r.needs_restart()) {
         return Ok(());
     }
     let removed = reopener.remove();
@@ -404,6 +403,7 @@ pub fn tidy(store: &Store, reopener: &mut impl Reopener) -> Result<(), ApplyErro
 pub fn needs(run: &Run) -> Reboot {
     run.items
         .iter()
+        .filter(|item| item.is_waiting(run))
         .map(|i| match i.status {
             ItemStatus::PendingReboot => Reboot::Required,
             ItemStatus::PendingSignOut => Reboot::SignOut,

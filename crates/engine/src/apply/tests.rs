@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::profile::ProbeResult;
+use crate::profile::{ProbeResult, UnknownReason};
 use crate::run::{RestoreOutcome, RunState};
 use crate::state::tweak_states;
 
@@ -71,6 +71,10 @@ pub(crate) struct Fake {
     /// "Kill the process" at the first read after this many writes.
     pub(crate) die_on_read_after: Option<usize>,
     pub(crate) not_elevated: bool,
+    /// Reading this value fails (for example access denied or a timeout).
+    pub(crate) unreadable: BTreeSet<String>,
+    /// Reading this value succeeds, but the place is no longer listed.
+    pub(crate) missing: BTreeSet<String>,
     pub(crate) writes: Vec<String>,
 }
 
@@ -122,8 +126,15 @@ impl OpReader for Fake {
             panic!("process killed between writing and verifying");
         }
         let target = Fake::target(op);
+        let key = key_of(&target);
+        if self.unreadable.contains(&key) {
+            return Err(UnknownReason::Failed(format!("{key} cannot be read")));
+        }
+        if self.missing.contains(&key) {
+            return Ok(Vec::new());
+        }
         Ok(vec![OpRead {
-            current: self.value(&key_of(&target)),
+            current: self.value(&key),
             target,
             default: None,
         }])
@@ -1147,6 +1158,168 @@ fn history_and_report_stay_consistent_across_ten_synthetic_runs() {
     let rep = report(&temp.store, &catalog, &last_id).unwrap().unwrap();
     assert_eq!(rep.run.id, last_id);
     assert_eq!(rep.owned.undoable.len(), 2);
+}
+
+fn single_tweak_catalog(id: &str, extra: &str, op: &str) -> Catalog {
+    let text = tweak(id, "allin", extra, &[op]);
+    Catalog::parse(&[("gaming", &text)]).unwrap()
+}
+
+#[test]
+fn a_run_waiting_only_for_sign_out_blocks_apply_until_undone() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.s", "reboot = \"sign_out\"", &reg("S"));
+    let mut fake = Fake::default();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(status(&run, "test.s"), ItemStatus::PendingSignOut);
+    assert_eq!(run.state, RunState::PendingReboot);
+    assert_eq!(
+        crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
+        Some(run.id.clone())
+    );
+
+    // A second run may not start while this one waits for the sign-out.
+    let blocked = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]);
+    assert_eq!(
+        blocked,
+        Err(ApplyError::PendingReboot {
+            run: run.id.clone()
+        })
+    );
+
+    // Undoing every owned operation releases the wait.
+    undo(&temp.store, &catalog, &mut fake, &run.id, None, false).unwrap();
+    let saved = stored(&temp, &run.id);
+    assert_eq!(saved.state, RunState::Completed);
+    assert_eq!(saved.summary().pending, 0);
+    assert_eq!(crate::reboot::waiting(&temp.store).unwrap(), None);
+    assert!(run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).is_ok());
+}
+
+#[test]
+fn undo_keeps_a_run_waiting_until_every_pending_tweak_is_released() {
+    let temp = temp_store();
+    let text = [
+        tweak("test.r", "allin", "reboot = \"required\"", &[&reg("R")]),
+        tweak("test.s", "allin", "reboot = \"sign_out\"", &[&reg("S")]),
+    ]
+    .join("\n");
+    let catalog = Catalog::parse(&[("gaming", &text)]).unwrap();
+    let mut fake = Fake::default();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(run.state, RunState::PendingReboot);
+    assert_eq!(run.summary().pending, 2);
+
+    // Undoing the sign-out tweak leaves the restart tweak waiting.
+    let only_s = ["test.s".to_owned()];
+    undo(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &run.id,
+        Some(&only_s),
+        false,
+    )
+    .unwrap();
+    assert_eq!(stored(&temp, &run.id).state, RunState::PendingReboot);
+    assert_eq!(stored(&temp, &run.id).summary().pending, 1);
+    assert_eq!(
+        crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
+        Some(run.id.clone())
+    );
+
+    // Undoing the restart tweak as well releases the whole run.
+    let only_r = ["test.r".to_owned()];
+    undo(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &run.id,
+        Some(&only_r),
+        false,
+    )
+    .unwrap();
+    let saved = stored(&temp, &run.id);
+    assert_eq!(saved.state, RunState::Completed);
+    assert_eq!(saved.summary().pending, 0);
+    assert_eq!(crate::reboot::waiting(&temp.store).unwrap(), None);
+}
+
+#[test]
+fn recovering_a_written_reboot_tweak_leaves_the_run_waiting_for_restart() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.r", "reboot = \"required\"", &reg("R"));
+    let mut fake = Fake {
+        die_on_read_after: Some(1),
+        ..Fake::default()
+    };
+    let scan_result = scan(&catalog, &mut fake);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        apply(
+            &temp.store,
+            &catalog,
+            &mut fake,
+            &mut Points::default(),
+            &scan_result,
+            PlanKind::AllIn,
+            &[],
+            None,
+            &Cancel::new(),
+            |_| {},
+        )
+    }));
+    assert!(result.is_err(), "the fake should have killed the run");
+    let id = temp.store.runs().unwrap()[0].id.clone();
+    fake.die_on_read_after = None;
+
+    let closed = recover(&temp.store, &catalog, &mut fake, &mut Points::default()).unwrap();
+    assert_eq!(closed, [id.clone()]);
+    let saved = stored(&temp, &id);
+    assert_eq!(saved.items[0].status, ItemStatus::PendingReboot);
+    assert_eq!(saved.state, RunState::PendingReboot);
+    assert_eq!(saved.summary().pending, 1);
+    assert_eq!(
+        crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
+        Some(id)
+    );
+}
+
+#[test]
+fn recovering_a_written_sign_out_tweak_leaves_the_run_waiting() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.s", "reboot = \"sign_out\"", &reg("S"));
+    let mut fake = Fake {
+        die_on_read_after: Some(1),
+        ..Fake::default()
+    };
+    let scan_result = scan(&catalog, &mut fake);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        apply(
+            &temp.store,
+            &catalog,
+            &mut fake,
+            &mut Points::default(),
+            &scan_result,
+            PlanKind::AllIn,
+            &[],
+            None,
+            &Cancel::new(),
+            |_| {},
+        )
+    }));
+    assert!(result.is_err(), "the fake should have killed the run");
+    let id = temp.store.runs().unwrap()[0].id.clone();
+    fake.die_on_read_after = None;
+
+    let closed = recover(&temp.store, &catalog, &mut fake, &mut Points::default()).unwrap();
+    assert_eq!(closed, [id.clone()]);
+    let saved = stored(&temp, &id);
+    assert_eq!(saved.items[0].status, ItemStatus::PendingSignOut);
+    assert_eq!(saved.state, RunState::PendingReboot);
+    assert_eq!(
+        crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
+        Some(id)
+    );
 }
 
 #[test]

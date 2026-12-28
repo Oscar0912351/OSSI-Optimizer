@@ -1,8 +1,9 @@
 use ossi_engine::apply::{self, ApplyUpdate, History, RunReport, UndoReport};
+use ossi_engine::catalog::Reboot;
 use ossi_engine::ops::{SystemOps, WindowsRestorePoints};
 use ossi_engine::planner::PlanKind;
 use ossi_engine::reboot;
-use ossi_engine::run::{Run, RunState};
+use ossi_engine::run::Run;
 use ossi_engine::scan;
 use ossi_engine::store::Store;
 use ossi_engine::ComScope;
@@ -78,7 +79,7 @@ pub async fn apply(
             },
             None => run,
         };
-        if run.state == RunState::PendingReboot {
+        if reboot::needs(&run) == Reboot::Required {
             let reopen = reboot::set_reopen(&store, &mut reopener(), &run.id, true)?;
             log::info!("apply: after the restart: {:?}", reopen.state);
             return Ok(store.run(&run.id)?.unwrap_or(run));

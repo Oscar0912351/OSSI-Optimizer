@@ -31,9 +31,9 @@ fn local(error: impl std::fmt::Display) -> UpdateError {
 }
 
 fn check_runs_clear(runs: &[Run]) -> Result<(), UpdateError> {
-    let blocked = runs.iter().any(|run| {
-        run.state == RunState::Applying || run.items.iter().any(|item| item.status.is_pending())
-    });
+    let blocked = runs
+        .iter()
+        .any(|run| run.state == RunState::Applying || run.is_waiting());
     if blocked {
         return Err(UpdateError::RunWaiting);
     }
@@ -307,8 +307,12 @@ mod tests {
             Err(UpdateError::RunWaiting)
         );
 
-        for pending in ["pending_reboot", "pending_sign_out", "in_progress"] {
-            let waiting = run_with("pending_reboot", pending);
+        for (state, pending) in [
+            ("pending_reboot", "pending_reboot"),
+            ("completed", "pending_sign_out"),
+            ("completed", "in_progress"),
+        ] {
+            let waiting = run_with(state, pending);
             assert_eq!(check_runs_clear(&[waiting]), Err(UpdateError::RunWaiting));
         }
     }

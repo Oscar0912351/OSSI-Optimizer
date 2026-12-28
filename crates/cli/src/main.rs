@@ -11,13 +11,14 @@ use log::{Level, Log, Metadata, Record};
 use ossi_engine::apply;
 use ossi_engine::autostart;
 use ossi_engine::catalog::Catalog;
+use ossi_engine::catalog::Reboot;
 use ossi_engine::cleanup;
 use ossi_engine::measure::{self, Cancel, Comparison, Measurement, Phase};
 use ossi_engine::ops::{SystemOps, SystemReader, WindowsRestorePoints};
 use ossi_engine::planner::{self, PlanKind, Preferences};
 use ossi_engine::reboot::{self, WindowsMachine, WindowsReopener};
 use ossi_engine::restore_points;
-use ossi_engine::run::{ItemStatus, Run, RunState};
+use ossi_engine::run::{ItemStatus, Run};
 use ossi_engine::scan::{self, ScanResult};
 use ossi_engine::store::Store;
 use ossi_engine::ComScope;
@@ -512,28 +513,24 @@ fn run_apply(
             return fail(&error, &error, compact);
         }
     }
-    match run.state {
-        RunState::PendingReboot => {
-            match reboot::set_reopen(&store, &mut reopener(), &run.id, !no_reopen) {
-                Ok(reopen) => eprintln!(
-                    "apply: restart Windows to finish (`ossi-opt restart --yes`); after the restart: {:?}",
-                    reopen.state
-                ),
-                Err(error) => return fail(&error, &error, compact),
-            }
+    if reboot::needs(&run) == Reboot::Required {
+        match reboot::set_reopen(&store, &mut reopener(), &run.id, !no_reopen) {
+            Ok(reopen) => eprintln!(
+                "apply: restart Windows to finish (`ossi-opt restart --yes`); after the restart: {:?}",
+                reopen.state
+            ),
+            Err(error) => return fail(&error, &error, compact),
         }
-        _ if measure => {
-            // 06 §4.2: stopped services and processes are gone after 10 s.
-            std::thread::sleep(std::time::Duration::from_secs(10));
-            let after = match take_measurement(Phase::After, None) {
-                Ok(after) => after,
-                Err(code) => return code,
-            };
-            if let Err(error) = apply::record_measurement(&store, &run.id, after) {
-                return fail(&error, &error, compact);
-            }
+    } else if measure {
+        // 06 §4.2: stopped services and processes are gone after 10 s.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let after = match take_measurement(Phase::After, None) {
+            Ok(after) => after,
+            Err(code) => return code,
+        };
+        if let Err(error) = apply::record_measurement(&store, &run.id, after) {
+            return fail(&error, &error, compact);
         }
-        _ => {}
     }
     print_run(&store, &run.id, compact)
 }

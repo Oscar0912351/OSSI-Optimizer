@@ -101,7 +101,9 @@ pub enum ApplyError {
     Store { store: StoreError },
     #[error("the scan is from catalogue version {scan}, this build has {catalog}; scan again")]
     StaleScan { scan: u32, catalog: u32 },
-    #[error("run {run} is waiting for a restart; restart or undo it first")]
+    #[error(
+        "run {run} is still waiting for Windows to finish; restart, sign out or undo it first"
+    )]
     PendingReboot { run: String },
     #[error("`{id}` is not in the plan")]
     NotInPlan { id: String },
@@ -586,7 +588,7 @@ pub fn apply(
     };
     recover_locked(&mut cx)?;
     let mut runs = store.runs()?;
-    if let Some(waiting) = runs.iter().find(|r| r.state == RunState::PendingReboot) {
+    if let Some(waiting) = runs.iter().find(|r| r.is_waiting()) {
         return Err(ApplyError::PendingReboot {
             run: waiting.id.clone(),
         });
@@ -718,11 +720,7 @@ pub fn apply(
     if let (Some(points), Some(point)) = (cx.points.as_deref_mut(), &run.restore_point) {
         points.end(point);
     }
-    run.state = if run
-        .items
-        .iter()
-        .any(|i| i.status == ItemStatus::PendingReboot)
-    {
+    run.state = if run.is_waiting() {
         RunState::PendingReboot
     } else {
         RunState::Completed
@@ -817,7 +815,11 @@ pub(crate) fn recover_locked<S: OpSystem, P: RestorePoints>(
         if let (Some(points), Some(point)) = (cx.points.as_deref_mut(), &run.restore_point) {
             points.end(point);
         }
-        run.state = RunState::Interrupted;
+        run.state = if run.is_waiting() {
+            RunState::PendingReboot
+        } else {
+            RunState::Interrupted
+        };
         run.finished_at = Some(OffsetDateTime::now_utc());
         cx.store.save_run(&run)?;
         closed.push(run.id.clone());
@@ -1064,8 +1066,7 @@ pub fn after(run: &Run) -> After {
         .before
         .as_ref()
         .is_some_and(|before| before.status != crate::measure::MeasureStatus::Skipped);
-    let waiting =
-        run.state != RunState::Completed || run.items.iter().any(|i| i.status.is_pending());
+    let waiting = run.state != RunState::Completed || run.is_waiting();
     // Once something is undone, an after measurement no longer shows the run.
     let undone = run.undo.iter().any(|r| {
         matches!(

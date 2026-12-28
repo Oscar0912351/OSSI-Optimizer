@@ -428,6 +428,79 @@ fn a_run_that_does_not_wait_gets_no_task() {
 }
 
 #[test]
+fn a_place_that_cannot_be_read_is_not_marked_reverted_or_released() {
+    for unreadable in [true, false] {
+        let temp = temp_store();
+        let catalog = catalog();
+        let mut fake = Fake::default();
+        let run = all_in(&temp, &catalog, &mut fake);
+        if unreadable {
+            fake.unreadable.insert("R2".into());
+        } else {
+            fake.missing.insert("R2".into());
+        }
+        let done = confirm(
+            &temp.store,
+            &catalog,
+            &mut fake,
+            &mut FakeMachine::restarted(),
+            &profile(),
+            &run.id,
+        )
+        .unwrap();
+        assert_eq!(
+            status(&done.run, "test.r"),
+            ItemStatus::PendingReboot,
+            "unreadable={unreadable}"
+        );
+        assert_eq!(done.run.state, RunState::PendingReboot);
+        assert!(done.run.undo.is_empty());
+        assert_eq!(
+            crate::apply::owned(&temp.store.runs().unwrap(), &catalog)
+                .get(&run.id)
+                .is_some_and(|owned| owned.undoable.contains(&"test.r".to_owned())),
+            true,
+            "unreadable={unreadable}"
+        );
+        assert_eq!(
+            waiting(&temp.store).unwrap().map(|r| r.id),
+            Some(run.id.clone())
+        );
+
+        // Once the place reads again, the same run can be confirmed.
+        fake.unreadable.clear();
+        fake.missing.clear();
+        let done = confirm(
+            &temp.store,
+            &catalog,
+            &mut fake,
+            &mut FakeMachine::restarted(),
+            &profile(),
+            &run.id,
+        )
+        .unwrap();
+        assert_eq!(status(&done.run, "test.r"), ItemStatus::Applied);
+        assert_eq!(done.run.state, RunState::Completed);
+    }
+}
+
+#[test]
+fn a_sign_out_only_run_gets_no_restart_task() {
+    let temp = temp_store();
+    let text = tweak("test.s", "allin", "reboot = \"sign_out\"", &[&reg("S")]);
+    let catalog = Catalog::parse(&[("gaming", &text)]).unwrap();
+    let mut fake = Fake::default();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(needs(&run), Reboot::SignOut);
+    let mut reopener = FakeReopener::default();
+    assert_eq!(
+        set_reopen(&temp.store, &mut reopener, &run.id, true),
+        Err(ApplyError::NotWaitingForRestart { run: run.id })
+    );
+    assert!(reopener.task.is_none());
+}
+
+#[test]
 fn a_task_that_cannot_be_removed_is_reported() {
     let temp = temp_store();
     let catalog = catalog();

@@ -169,6 +169,28 @@ pub enum ItemStatus {
     NotEffective,
 }
 
+impl RunItem {
+    /// Whether this item still waits for confirmation: its status is pending
+    /// and it still owns at least one operation from its snapshot.
+    /// Operations released by an undo record are no longer owned (05 §5.2).
+    pub(crate) fn is_waiting(&self, run: &Run) -> bool {
+        if !self.status.is_pending() {
+            return false;
+        }
+        match &self.snapshot {
+            Some(snapshot) => {
+                snapshot.ops.is_empty()
+                    || (0..snapshot.ops.len()).any(|op| {
+                        !run.undo.iter().any(|record| {
+                            record.tweak == self.tweak && record.released.contains(&op)
+                        })
+                    })
+            }
+            None => true,
+        }
+    }
+}
+
 impl ItemStatus {
     /// Statuses where the app has written and owns what it wrote (05 §5.2).
     pub fn owns(&self) -> bool {
@@ -327,6 +349,19 @@ pub struct RunSummary {
 }
 
 impl Run {
+    /// Whether the run still waits for Windows to finish (05 §3, §8.3):
+    /// at least one pending item still owns what it wrote.
+    pub fn is_waiting(&self) -> bool {
+        self.items.iter().any(|item| item.is_waiting(self))
+    }
+
+    /// Whether the run waits for a restart specifically (05 §8.2).
+    pub fn needs_restart(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.status == ItemStatus::PendingReboot && item.is_waiting(self))
+    }
+
     pub fn summary(&self) -> RunSummary {
         let count =
             |f: fn(&ItemStatus) -> bool| self.items.iter().filter(|i| f(&i.status)).count() as u32;
@@ -336,7 +371,7 @@ impl Run {
             started_at: self.started_at,
             state: self.state,
             applied: count(|s| *s == ItemStatus::Applied),
-            pending: count(ItemStatus::is_pending),
+            pending: self.items.iter().filter(|i| i.is_waiting(self)).count() as u32,
             failed: count(|s| matches!(s, ItemStatus::Failed | ItemStatus::FailedNotRestored)),
             skipped: count(|s| matches!(s, ItemStatus::Skipped(_) | ItemStatus::Cancelled)),
             reverted: count(|s| *s == ItemStatus::Reverted),

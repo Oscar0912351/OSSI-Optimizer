@@ -13,7 +13,7 @@ use super::{
 };
 use crate::catalog::{Catalog, OpRead, Reboot};
 use crate::run::{
-    FailReason, ItemStatus, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus,
+    FailReason, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus,
 };
 use crate::store::Store;
 
@@ -163,14 +163,10 @@ pub(crate) fn owned_by_item(
     items
 }
 
-/// A run waiting for a restart is done with when nothing it left pending is
-/// owned any more (05 §3).
-fn settle(run: &mut Run, owners_left: &BTreeMap<usize, Vec<usize>>) {
-    if run.state == RunState::PendingReboot
-        && !run.items.iter().enumerate().any(|(i, item)| {
-            item.status == ItemStatus::PendingReboot && owners_left.contains_key(&i)
-        })
-    {
+/// A run that waits is done with when nothing it left pending is owned any
+/// more (05 §3).
+fn settle(run: &mut Run) {
+    if run.state == RunState::PendingReboot && !run.is_waiting() {
         run.state = RunState::Completed;
     }
 }
@@ -211,8 +207,7 @@ impl<S: OpSystem> Undoer<'_, S> {
             self.runs[r].undo.push(record);
             self.store.save_run_quick(&self.runs[r])?;
         }
-        let left = owned_by_item(&ownership(&self.runs), r);
-        settle(&mut self.runs[r], &left);
+        settle(&mut self.runs[r]);
         self.store.save_run(&self.runs[r])?;
         Ok(())
     }
