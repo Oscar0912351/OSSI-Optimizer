@@ -851,12 +851,12 @@ fn run_restore_points(create: Option<&str>, delete: Option<u32>, compact: bool) 
         Err(error) => return fail(&error, &error, compact),
     };
     if let Some(name) = create {
-        return match restore_points::create(&store, name) {
+        return match restore_points::create(&store, name, &Cancel::new()) {
             Ok(created) => print_json(&created, compact),
             Err(error) => fail(&error, &error, compact),
         };
     }
-    match restore_points::delete(&store, delete.unwrap_or_default()) {
+    match restore_points::delete(&store, delete.unwrap_or_default(), &Cancel::new()) {
         Ok(list) => print_json(&list, compact),
         Err(error) => fail(&error, &error, compact),
     }

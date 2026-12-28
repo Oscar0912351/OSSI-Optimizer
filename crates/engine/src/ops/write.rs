@@ -351,6 +351,9 @@ impl SystemOps<'_> {
                 0,
                 "DISM did not finish in time",
             )),
+            Err(process::RunError::Cancelled) => {
+                Err(OpFailure::new(FailReason::Timeout, 0, "DISM was cancelled"))
+            }
             Err(process::RunError::Start(error)) => Err(other(&error.to_string())),
         }
     }

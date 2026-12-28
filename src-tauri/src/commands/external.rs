@@ -1,3 +1,6 @@
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{
@@ -99,19 +102,50 @@ fn launch(program: &str) -> Result<(), CommandError> {
         })
 }
 
+/// How long the desktop shell may take to accept a page before the command
+/// returns a calm error instead of hanging the caller.
+const OPEN_LIMIT: Duration = Duration::from_secs(5);
+
+fn open_with(
+    address: &str,
+    limit: Duration,
+    run: impl FnOnce() -> windows::core::Result<()> + Send + 'static,
+) -> Result<(), CommandError> {
+    let (send, receive) = mpsc::channel();
+    // A thread of its own, so COM runs in a fresh apartment.
+    std::thread::spawn(move || {
+        let _ = send.send(run());
+    });
+    match receive.recv_timeout(limit) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(CommandError::Internal {
+            message: format!("the desktop shell could not open {address}: {error}"),
+        }),
+        Err(RecvTimeoutError::Timeout) => {
+            log::warn!(
+                "open: the desktop shell did not answer within {} ms while opening {address}",
+                limit.as_millis()
+            );
+            Err(CommandError::Internal {
+                message: format!("the desktop shell did not respond while opening {address}"),
+            })
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            let error = windows::core::Error::from(E_FAIL);
+            Err(CommandError::Internal {
+                message: format!("the desktop shell could not open {address}: {error}"),
+            })
+        }
+    }
+}
+
 /// Also used for the sign-in page (08 §3.2). Asks the desktop's own shell to
 /// open the address, so the browser starts as the user and not with the
 /// app's administrator rights. Explorer's command line can't do this: it
 /// opens Documents for any address with a query (`?`).
 pub(crate) fn open(address: &str) -> Result<(), CommandError> {
     let owned = address.to_owned();
-    // A thread of its own, so COM runs in a fresh apartment.
-    let result = std::thread::spawn(move || shell_execute(&owned))
-        .join()
-        .unwrap_or_else(|_| Err(windows::core::Error::from(E_FAIL)));
-    result.map_err(|error| CommandError::Internal {
-        message: format!("the desktop shell could not open {address}: {error}"),
-    })
+    open_with(address, OPEN_LIMIT, move || shell_execute(&owned))
 }
 
 /// Raymond Chen's route to the shell that runs the desktop: Shell windows →
@@ -156,7 +190,9 @@ fn shell_execute(address: &str) -> windows::core::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::open;
+    use super::{open, open_with};
+    use crate::error::CommandError;
+    use std::time::{Duration, Instant};
 
     /// Opens the sign-in page in the real browser; run by hand with
     /// `--ignored` and check that the browser, not Explorer, shows it.
@@ -165,5 +201,21 @@ mod tests {
     fn opens_an_address_with_a_query() {
         let result = open("https://ossidev.dk/authorize?client_id=ossi-optimizer");
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_hung_shell_returns_a_calm_error_instead_of_blocking() {
+        let started = Instant::now();
+        let result = open_with("https://ossidev.dk", Duration::from_millis(40), || {
+            std::thread::sleep(Duration::from_millis(250));
+            Ok(())
+        });
+        let elapsed = started.elapsed();
+        let message = match result {
+            Err(CommandError::Internal { message }) => message,
+            other => panic!("expected an internal error, got {other:?}"),
+        };
+        assert!(message.contains("did not respond"), "{message}");
+        assert!(elapsed < Duration::from_millis(200), "waited {elapsed:?}");
     }
 }

@@ -163,6 +163,8 @@ function restoreText(error: RestorePointError): string {
       return JSON.stringify(error.reason);
     case "not_verified":
       return en.restore.notVerified;
+    case "cancelled":
+      return en.restore.cancelled;
     case "invalid_name":
       return en.restore.createDialog.invalid;
     default:

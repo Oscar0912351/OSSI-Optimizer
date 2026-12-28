@@ -39,6 +39,11 @@ pub const CLEANUP_SCHEMA: u32 = 1;
 const SCAN_LIMIT: Duration = Duration::from_secs(180);
 const RESET_BASE_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 const OPTIMIZE_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+/// The longest one step of a cleanup may block; a hung Windows tool or
+/// handler is left behind instead of holding the data folder's lock forever.
+const CLEAN_STEP_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+/// How often a blocked cleanup wait looks at `Cancel`.
+const WAIT_POLL: Duration = Duration::from_millis(100);
 /// DISM: done, a restart completes it.
 const RESTART_REQUIRED: i32 = 3010;
 
@@ -313,10 +318,122 @@ fn combine(parts: Vec<Result<u64, UnknownReason>>) -> (Option<u64>, Option<Unkno
 /// One source of a category: a handler or one of the engine's own folders.
 /// `None` when the source is not on this PC.
 type Part = Option<Result<u64, UnknownReason>>;
+type Job = Box<dyn FnOnce(Cancel, Instant) -> Part + Send + 'static>;
+
+/// Runs every source on its own STA thread and waits for their answers
+/// until `limit`. A group whose sources did not all answer by then is
+/// handed to `on_group` with `complete = false`, and the remaining sources
+/// are asked to stop through their `Cancel`.
+fn measure_jobs(
+    expected: &[usize],
+    jobs: Vec<(usize, Job)>,
+    limit: Duration,
+    mut on_group: impl FnMut(usize, Vec<Result<u64, UnknownReason>>, bool),
+) {
+    let deadline = Instant::now() + limit;
+    let stop = Cancel::new();
+    let (send, receive) = mpsc::channel::<(usize, Part)>();
+    for (index, job) in jobs {
+        let job_send = send.clone();
+        let cancel = stop.clone();
+        let spawned = handlers::on_sta(move || {
+            let part = job(cancel, deadline);
+            let _ = job_send.send((index, part));
+        });
+        if let Err(error) = spawned {
+            log::warn!("cleanup: a source thread could not start: {error}");
+            let failed = Some(Err(UnknownReason::Failed(format!(
+                "the source could not start: {error}"
+            ))));
+            let _ = send.send((index, failed));
+        }
+    }
+    drop(send);
+
+    let total = expected.len();
+    let mut parts: Vec<Vec<Result<u64, UnknownReason>>> = vec![Vec::new(); total];
+    let mut answered = vec![0usize; total];
+    for index in 0..total {
+        if expected[index] == 0 {
+            on_group(index, Vec::new(), true);
+        }
+    }
+    while answered.iter().zip(expected).any(|(a, e)| a < e) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match receive.recv_timeout(left) {
+            Ok((index, part)) => {
+                if index >= total || answered[index] >= expected[index] {
+                    continue;
+                }
+                answered[index] += 1;
+                if let Some(part) = part {
+                    parts[index].push(part);
+                }
+                if answered[index] == expected[index] {
+                    on_group(index, std::mem::take(&mut parts[index]), true);
+                }
+            }
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    // Ask sources still running to stop, so those waiting for a drive slot
+    // leave instead of keeping one for the next scan (16 §9).
+    stop.cancel();
+    for index in 0..total {
+        if answered[index] < expected[index] {
+            on_group(index, std::mem::take(&mut parts[index]), false);
+        }
+    }
+}
+
+enum Wait<T> {
+    Done(T),
+    Cancelled,
+    TimedOut,
+    Disconnected,
+}
+
+/// Waits for a worker's answer until `limit`, looking at `cancel` between
+/// short waits instead of blocking on the worker forever.
+fn wait_for<T>(receiver: &mpsc::Receiver<T>, cancel: &Cancel, limit: Duration) -> Wait<T> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match receiver.try_recv() {
+            Ok(value) => return Wait::Done(value),
+            Err(mpsc::TryRecvError::Disconnected) => return Wait::Disconnected,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if cancel.is_cancelled() {
+            return Wait::Cancelled;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Wait::TimedOut;
+        }
+        match receiver.recv_timeout(left.min(WAIT_POLL)) {
+            Ok(value) => return Wait::Done(value),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Wait::Disconnected,
+        }
+    }
+}
+
+fn permit_failure(cancel: &Cancel) -> UnknownReason {
+    if cancel.is_cancelled() {
+        UnknownReason::Failed("cancelled".into())
+    } else {
+        UnknownReason::Failed("no free drive slot in time".into())
+    }
+}
 
 /// Waits for a free slot first: only a few sources read the drive at once.
-fn measure_handler(name: &str, volume: &str, cancel: &Cancel) -> Part {
-    let _permit = handlers::permit();
+fn measure_handler(name: &str, volume: &str, cancel: &Cancel, deadline: Instant) -> Part {
+    let Some(_permit) = handlers::permit(cancel, deadline) else {
+        return Some(Err(permit_failure(cancel)));
+    };
     match handlers::handle(name, volume, Mode::Measure, cancel.clone()) {
         Ok(bytes) => Some(Ok(bytes)),
         Err(HandlerError::Missing) => None,
@@ -328,8 +445,10 @@ fn measure_handler(name: &str, volume: &str, cancel: &Cancel) -> Part {
     }
 }
 
-fn measure_root(root: &Path) -> Part {
-    let _permit = handlers::permit();
+fn measure_root(root: &Path, cancel: &Cancel, deadline: Instant) -> Part {
+    let Some(_permit) = handlers::permit(cancel, deadline) else {
+        return Some(Err(permit_failure(cancel)));
+    };
     match own::size(root) {
         Ok(Some(bytes)) => Some(Ok(bytes)),
         Ok(None) => None,
@@ -369,40 +488,49 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
     let bases = Bases::read();
 
     // Every source at once, each on its own thread. A shared cancel lets a
-    // handler that outlives the time limit stop at its next progress call.
+    // source that outlives the time limit stop at its next progress call.
     let started = Instant::now();
-    let stop = Cancel::new();
-    let (send, receive) = mpsc::channel::<(usize, Part)>();
     let mut expected = vec![0usize; CATEGORIES.len()];
+    let mut jobs: Vec<(usize, Job)> = Vec::new();
     for (index, category) in CATEGORIES.iter().enumerate() {
         if category.extra == Extra::ResetBase {
             continue;
         }
         for name in present(category, &installed) {
             expected[index] += 1;
-            let (send, name, volume, cancel) =
-                (send.clone(), name.to_owned(), volume.clone(), stop.clone());
-            drop(handlers::on_sta(move || {
-                let _ = send.send((index, measure_handler(&name, &volume, &cancel)));
-            }));
+            let name = name.to_owned();
+            let volume = volume.clone();
+            jobs.push((
+                index,
+                Box::new(move |cancel, deadline| {
+                    measure_handler(&name, &volume, &cancel, deadline)
+                }),
+            ));
         }
         for root in bases.roots(category) {
             expected[index] += 1;
-            let send = send.clone();
-            drop(handlers::on_sta(move || {
-                let _ = send.send((index, measure_root(&root)));
-            }));
+            jobs.push((
+                index,
+                Box::new(move |cancel, deadline| measure_root(&root, &cancel, deadline)),
+            ));
         }
     }
-    drop(send);
 
     let total = CATEGORIES.len() as u32;
-    let mut parts: Vec<Vec<Result<u64, UnknownReason>>> = vec![Vec::new(); CATEGORIES.len()];
-    let mut answered = vec![0usize; CATEGORIES.len()];
     let mut results: Vec<Option<Option<CleanupItem>>> = vec![None; CATEGORIES.len()];
     let mut done = 0u32;
-    let mut finish = |index: usize, parts: Vec<Result<u64, UnknownReason>>| {
+    measure_jobs(&expected, jobs, SCAN_LIMIT, |index, mut parts, complete| {
         let category = &CATEGORIES[index];
+        if !complete {
+            let id = category.id;
+            log::warn!(
+                "cleanup: {id} did not answer within {} s",
+                SCAN_LIMIT.as_secs()
+            );
+            parts.push(Err(UnknownReason::Failed(format!(
+                "{id} did not answer in time"
+            ))));
+        }
         let item = measured(category, !present(category, &installed).is_empty(), parts);
         done += 1;
         progress(CleanupScanProgress {
@@ -411,42 +539,7 @@ pub fn scan(mut progress: impl FnMut(CleanupScanProgress)) -> Result<CleanupScan
             total,
         });
         results[index] = Some(item);
-    };
-    for (index, _) in expected.iter().enumerate().filter(|(_, e)| **e == 0) {
-        finish(index, Vec::new());
-    }
-    while answered.iter().zip(&expected).any(|(a, e)| a < e) {
-        let left = SCAN_LIMIT.saturating_sub(started.elapsed());
-        match receive.recv_timeout(left) {
-            Ok((index, part)) => {
-                answered[index] += 1;
-                if let Some(part) = part {
-                    parts[index].push(part);
-                }
-                if answered[index] == expected[index] {
-                    finish(index, std::mem::take(&mut parts[index]));
-                }
-            }
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    // Ask any handler still running to stop, so it releases its drive slot
-    // (`permit`) for the next scan instead of holding it in the background.
-    stop.cancel();
-    for index in 0..CATEGORIES.len() {
-        if answered[index] < expected[index] {
-            let id = CATEGORIES[index].id;
-            log::warn!(
-                "cleanup: {id} did not answer within {} s",
-                SCAN_LIMIT.as_secs()
-            );
-            let mut late = std::mem::take(&mut parts[index]);
-            late.push(Err(UnknownReason::Failed(format!(
-                "{id} did not answer in time"
-            ))));
-            finish(index, late);
-        }
-    }
+    });
     let items = results.into_iter().flatten().flatten().collect();
 
     let (free, total) = match storage::free_space(&drive) {
@@ -484,30 +577,58 @@ pub fn remeasure(previous: &CleanupScan, ids: &[String]) -> Result<CleanupScan, 
     let volume = format!("{drive}\\");
     let installed = installed();
     let bases = Bases::read();
-    let cancel = Cancel::new();
-    let measure = |category: &Category| -> Option<CleanupItem> {
-        let names = present(category, &installed);
-        let mut parts = Vec::new();
-        for name in &names {
-            if let Some(part) = measure_handler(name, &volume, &cancel) {
-                parts.push(part);
-            }
+    let mut wanted = vec![false; CATEGORIES.len()];
+    let mut expected = vec![0usize; CATEGORIES.len()];
+    let mut jobs: Vec<(usize, Job)> = Vec::new();
+    for (index, category) in CATEGORIES.iter().enumerate() {
+        if !ids.iter().any(|id| id == category.id)
+            || !previous.items.iter().any(|item| item.id == category.id)
+        {
+            continue;
+        }
+        wanted[index] = true;
+        for name in present(category, &installed) {
+            expected[index] += 1;
+            let name = name.to_owned();
+            let volume = volume.clone();
+            jobs.push((
+                index,
+                Box::new(move |cancel, deadline| {
+                    measure_handler(&name, &volume, &cancel, deadline)
+                }),
+            ));
         }
         for root in bases.roots(category) {
-            if let Some(part) = measure_root(&root) {
-                parts.push(part);
-            }
+            expected[index] += 1;
+            jobs.push((
+                index,
+                Box::new(move |cancel, deadline| measure_root(&root, &cancel, deadline)),
+            ));
         }
-        measured(category, !names.is_empty(), parts)
-    };
+    }
+    let mut fresh: Vec<Option<CleanupItem>> = vec![None; CATEGORIES.len()];
+    measure_jobs(&expected, jobs, SCAN_LIMIT, |index, mut parts, complete| {
+        if !wanted[index] {
+            return;
+        }
+        let category = &CATEGORIES[index];
+        if !complete {
+            let id = category.id;
+            log::warn!(
+                "cleanup: {id} did not answer within {} s",
+                SCAN_LIMIT.as_secs()
+            );
+            parts.push(Err(UnknownReason::Failed(format!(
+                "{id} did not answer in time"
+            ))));
+        }
+        fresh[index] = measured(category, !present(category, &installed).is_empty(), parts);
+    });
     let mut items = Vec::with_capacity(previous.items.len());
     for item in &previous.items {
-        let fresh = ids
-            .iter()
-            .any(|id| id == &item.id)
-            .then(|| categories::find(&item.id).and_then(measure))
-            .flatten();
-        items.push(fresh.unwrap_or_else(|| item.clone()));
+        let index = CATEGORIES.iter().position(|c| c.id == item.id);
+        let updated = index.and_then(|index| fresh[index].take());
+        items.push(updated.unwrap_or_else(|| item.clone()));
     }
     let (free, total) = match storage::free_space(&drive) {
         Ok((free, total)) => (Some(free), Some(total)),
@@ -561,7 +682,13 @@ fn selection(ids: &[String]) -> Result<Vec<&'static Category>, CleanupError> {
     Ok(chosen)
 }
 
-fn dism_reset_base() -> Result<(), String> {
+enum ResetBase {
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
+fn dism_reset_base(cancel: &Cancel) -> ResetBase {
     let dism = Path::new(&shell::expand("%SystemRoot%"))
         .join("System32")
         .join("Dism.exe");
@@ -572,11 +699,36 @@ fn dism_reset_base() -> Result<(), String> {
         "/ResetBase",
         "/Quiet",
     ];
-    match process::run(&dism, &args, RESET_BASE_LIMIT) {
-        Ok(0 | RESTART_REQUIRED) => Ok(()),
-        Ok(code) => Err(format!("DISM ended with {code}")),
-        Err(process::RunError::Timeout) => Err("DISM did not finish in time".into()),
-        Err(process::RunError::Start(error)) => Err(format!("DISM could not start: {error}")),
+    match process::run_until(&dism, &args, RESET_BASE_LIMIT, Some(cancel)) {
+        Ok(0 | RESTART_REQUIRED) => ResetBase::Done,
+        Ok(code) => ResetBase::Failed(format!("DISM ended with {code}")),
+        Err(process::RunError::Timeout) => ResetBase::Failed("DISM did not finish in time".into()),
+        Err(process::RunError::Cancelled) => ResetBase::Cancelled,
+        Err(process::RunError::Start(error)) => {
+            ResetBase::Failed(format!("DISM could not start: {error}"))
+        }
+    }
+}
+
+/// Runs `work` on a plain thread and waits for it with cancel and timeout,
+/// so a slow folder walk or tool cannot hold the cleanup forever.
+fn run_waited<T: Send + 'static>(
+    name: &'static str,
+    cancel: &Cancel,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Wait<T> {
+    let (send, receive) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = send.send(work());
+        });
+    match spawned {
+        Ok(_) => wait_for(&receive, cancel, CLEAN_STEP_LIMIT),
+        Err(error) => {
+            log::warn!("cleanup: the {name} thread could not start: {error}");
+            Wait::Disconnected
+        }
     }
 }
 
@@ -597,30 +749,61 @@ fn clean(
             cancelled = true;
             break;
         }
-        let (name_owned, volume, cancel) = (name.to_owned(), volume.to_owned(), cancel.clone());
-        let receiver =
-            handlers::on_sta(move || handlers::handle(&name_owned, &volume, Mode::Purge, cancel));
-        match receiver.recv() {
-            Ok(Ok(bytes)) => {
+        let (name_owned, volume, handler_cancel) =
+            (name.to_owned(), volume.to_owned(), cancel.clone());
+        let receiver = match handlers::on_sta(move || {
+            handlers::handle(&name_owned, &volume, Mode::Purge, handler_cancel)
+        }) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                log::warn!("cleanup: {name} could not start: {error}");
+                failures.push(format!(
+                    "{name}: the handler thread could not start: {error}"
+                ));
+                continue;
+            }
+        };
+        match wait_for(&receiver, cancel, CLEAN_STEP_LIMIT) {
+            Wait::Done(Ok(bytes)) => {
                 estimate = Some(estimate.unwrap_or(0) + bytes);
                 log::info!("cleanup: {name} cleaned (Windows estimated {bytes} bytes)");
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
             }
-            Ok(Err(HandlerError::Missing)) => {}
-            Ok(Err(HandlerError::Cancelled)) => {
+            Wait::Done(Err(HandlerError::Missing)) => {}
+            Wait::Done(Err(HandlerError::Cancelled)) => {
                 cancelled = true;
                 break;
             }
-            Ok(Err(HandlerError::Failed(message))) => {
+            Wait::Done(Err(HandlerError::Failed(message))) => {
                 log::warn!("cleanup: {name} failed: {message}");
                 failures.push(format!("{name}: {message}"));
             }
-            Err(_) => failures.push(format!("{name}: the handler thread stopped")),
+            Wait::Cancelled => {
+                cancelled = true;
+                break;
+            }
+            Wait::TimedOut => {
+                log::warn!("cleanup: {name} did not finish in time");
+                failures.push(format!("{name}: the handler did not finish in time"));
+            }
+            Wait::Disconnected => failures.push(format!("{name}: the handler thread stopped")),
         }
     }
     if !cancelled {
         for root in bases.roots(category) {
-            match own::empty(&root) {
-                Ok(done) => {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let root_cancel = cancel.clone();
+            let worker_root = root.clone();
+            match run_waited("cleanup-empty", cancel, move || {
+                own::empty(&worker_root, &root_cancel)
+            }) {
+                Wait::Done(Ok(done)) => {
                     estimate = Some(estimate.unwrap_or(0) + done.deleted_bytes);
                     skipped += done.skipped;
                     log::info!(
@@ -629,18 +812,44 @@ fn clean(
                         done.deleted_bytes,
                         done.skipped
                     );
+                    if cancel.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
                 }
-                Err(error) => failures.push(format!("{}: {error}", root.display())),
+                Wait::Done(Err(error)) => failures.push(format!("{}: {error}", root.display())),
+                Wait::Cancelled => {
+                    cancelled = true;
+                    break;
+                }
+                Wait::TimedOut => {
+                    failures.push(format!("{}: did not finish in time", root.display()))
+                }
+                Wait::Disconnected => {
+                    failures.push(format!("{}: the thread stopped", root.display()))
+                }
             }
         }
-        if category.extra == Extra::ResetBase {
-            if cancel.is_cancelled() {
-                cancelled = true;
-            } else if let Err(message) = dism_reset_base() {
-                log::warn!("cleanup: /ResetBase failed: {message}");
-                failures.push(message);
-            } else {
-                log::info!("cleanup: the component store was reset");
+    }
+    if !cancelled && category.extra == Extra::ResetBase {
+        if cancel.is_cancelled() {
+            cancelled = true;
+        } else {
+            let reset_cancel = cancel.clone();
+            match run_waited("cleanup-dism", cancel, move || {
+                dism_reset_base(&reset_cancel)
+            }) {
+                Wait::Done(ResetBase::Done) => log::info!("cleanup: the component store was reset"),
+                Wait::Done(ResetBase::Cancelled) | Wait::Cancelled => cancelled = true,
+                Wait::Done(ResetBase::Failed(message)) => {
+                    log::warn!("cleanup: /ResetBase failed: {message}");
+                    failures.push(message);
+                }
+                Wait::TimedOut => {
+                    log::warn!("cleanup: /ResetBase did not finish in time");
+                    failures.push("DISM did not finish in time".into());
+                }
+                Wait::Disconnected => failures.push("DISM stopped".into()),
             }
         }
     }
@@ -743,6 +952,9 @@ pub fn optimize(store: &Store) -> Result<CleanupRecord, CleanupError> {
         Err(process::RunError::Timeout) => CleanupOutcome::Failed {
             message: "defrag did not finish in time".into(),
         },
+        Err(process::RunError::Cancelled) => CleanupOutcome::Failed {
+            message: "defrag was cancelled".into(),
+        },
         Err(process::RunError::Start(error)) => CleanupOutcome::Failed {
             message: format!("defrag could not start: {error}"),
         },
@@ -840,5 +1052,90 @@ mod tests {
         let text = serde_json::to_string(&record).ok();
         let back: Option<CleanupRecord> = text.and_then(|t| serde_json::from_str(&t).ok());
         assert_eq!(back, Some(record));
+    }
+
+    #[test]
+    fn a_wait_ends_at_its_limit_or_when_cancelled() {
+        let (_send, receive) = mpsc::channel::<u32>();
+        let started = Instant::now();
+        assert!(matches!(
+            wait_for(&receive, &Cancel::new(), Duration::from_millis(40)),
+            Wait::TimedOut
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let (send, receive) = mpsc::channel::<u32>();
+        send.send(7).ok();
+        assert!(matches!(
+            wait_for(&receive, &Cancel::new(), Duration::from_secs(1)),
+            Wait::Done(7)
+        ));
+
+        let (_send, receive) = mpsc::channel::<u32>();
+        let cancel = Cancel::new();
+        let waiter_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let started = Instant::now();
+            let outcome = wait_for(&receive, &waiter_cancel, Duration::from_secs(30));
+            (matches!(outcome, Wait::Cancelled), started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        cancel.cancel();
+        let Ok((cancelled, elapsed)) = handle.join() else {
+            panic!("the wait thread stopped unexpectedly");
+        };
+        assert!(cancelled);
+        assert!(elapsed < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn sources_that_do_not_answer_before_the_limit_are_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let cancel_seen = Arc::new(AtomicBool::new(false));
+        let flag = cancel_seen.clone();
+        let expected = [2usize, 1usize];
+        let jobs: Vec<(usize, Job)> = vec![
+            (
+                0,
+                Box::new(move |cancel: Cancel, _deadline| {
+                    cancel.wait_until(Instant::now() + Duration::from_secs(5));
+                    if cancel.is_cancelled() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    None
+                }),
+            ),
+            (0, Box::new(|_, _| Some(Ok(10)))),
+            (1, Box::new(|_, _| Some(Ok(20)))),
+        ];
+        let mut groups: Vec<(usize, Vec<Result<u64, UnknownReason>>, bool)> = Vec::new();
+        let started = Instant::now();
+        measure_jobs(
+            &expected,
+            jobs,
+            Duration::from_millis(80),
+            |index, parts, complete| groups.push((index, parts, complete)),
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(groups
+            .iter()
+            .any(|(index, parts, complete)| *index == 1 && *complete && parts == &vec![Ok(20)]));
+        let unfinished = groups
+            .iter()
+            .find(|(index, _, complete)| *index == 0 && !*complete);
+        assert_eq!(
+            unfinished.map(|(_, parts, _)| parts.clone()),
+            Some(vec![Ok(10)])
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cancel_seen.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            cancel_seen.load(Ordering::SeqCst),
+            "the unfinished source was not asked to stop"
+        );
     }
 }

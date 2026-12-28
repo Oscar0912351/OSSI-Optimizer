@@ -757,6 +757,7 @@ export const en = {
     deleteFailed: (name: string) => `${name} could not be deleted.`,
     createFailed: "The restore point could not be created.",
     notVerified: "Windows answered, but the change did not show up in its list within 90 seconds. Open System Restore to check.",
+    cancelled: "The restore point change was cancelled.",
     footer: (time: string) => `Read at ${time} · the same points as System Restore`,
   },
   cleanup: {

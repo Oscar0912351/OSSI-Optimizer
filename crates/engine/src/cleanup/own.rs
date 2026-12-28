@@ -13,6 +13,8 @@ use windows::Win32::Storage::FileSystem::{
     FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
 };
 
+use crate::measure::Cancel;
+
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 
@@ -94,16 +96,20 @@ fn size_below(dir: &Path) -> u64 {
 }
 
 /// Deletes everything below `root` that can be deleted and keeps `root`.
-pub(crate) fn empty(root: &Path) -> io::Result<Emptied> {
+/// Stops between files once `cancel` is cancelled.
+pub(crate) fn empty(root: &Path, cancel: &Cancel) -> io::Result<Emptied> {
     let mut done = Emptied::default();
-    if real_dir(root)?.is_none() {
+    if cancel.is_cancelled() || real_dir(root)?.is_none() {
         return Ok(done);
     }
-    empty_below(root, &mut done);
+    empty_below(root, &mut done, cancel);
     Ok(done)
 }
 
-fn empty_below(dir: &Path, done: &mut Emptied) {
+fn empty_below(dir: &Path, done: &mut Emptied, cancel: &Cancel) {
+    if cancel.is_cancelled() {
+        return;
+    }
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -113,6 +119,9 @@ fn empty_below(dir: &Path, done: &mut Emptied) {
         }
     };
     for entry in entries.flatten() {
+        if cancel.is_cancelled() {
+            return;
+        }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             done.skipped += 1;
@@ -123,7 +132,7 @@ fn empty_below(dir: &Path, done: &mut Emptied) {
             continue;
         }
         if meta.is_dir() {
-            empty_below(&path, done);
+            empty_below(&path, done, cancel);
             // Not empty when something below it was in use.
             let _ = fs::remove_dir(&path);
         } else {
@@ -159,7 +168,21 @@ mod tests {
     fn a_missing_root_has_no_size_and_nothing_to_empty() {
         let missing = std::env::temp_dir().join("ossi-cleanup-does-not-exist-31337");
         assert_eq!(size(&missing).ok(), Some(None));
-        assert_eq!(empty(&missing).ok(), Some(Emptied::default()));
+        assert_eq!(
+            empty(&missing, &Cancel::new()).ok(),
+            Some(Emptied::default())
+        );
+    }
+
+    #[test]
+    fn a_cancelled_empty_leaves_the_files_alone() {
+        let root = scratch("cancelled");
+        write(&root.join("a.bin"), 10);
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert_eq!(empty(&root, &cancel).ok(), Some(Emptied::default()));
+        assert!(root.join("a.bin").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -169,7 +192,7 @@ mod tests {
         write(&root.join("sub").join("b.bin"), 20);
         write(&root.join("sub").join("deeper").join("c.bin"), 30);
         assert_eq!(size(&root).ok(), Some(Some(60)));
-        let done = empty(&root).ok();
+        let done = empty(&root, &Cancel::new()).ok();
         assert_eq!(
             done,
             Some(Emptied {
@@ -198,7 +221,7 @@ mod tests {
                 .open(&busy)
         };
         assert!(held.is_ok());
-        let done = empty(&root).ok();
+        let done = empty(&root, &Cancel::new()).ok();
         assert_eq!(
             done,
             Some(Emptied {
@@ -216,7 +239,7 @@ mod tests {
         let file = root.join("not-a-folder");
         write(&file, 3);
         assert_eq!(size(&file).ok(), Some(None));
-        assert_eq!(empty(&file).ok(), Some(Emptied::default()));
+        assert_eq!(empty(&file, &Cancel::new()).ok(), Some(Emptied::default()));
         assert!(file.is_file());
         let _ = fs::remove_dir_all(&root);
     }

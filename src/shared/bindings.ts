@@ -1670,7 +1670,7 @@ export type RestoreOutcome = "created" |
 
 export type RestorePoint = RestorePoint_Serialize | RestorePoint_Deserialize;
 
-export type RestorePointError = { error: "unreadable"; reason: UnknownReason } | { error: "invalid_name" } | { error: "not_found"; sequence: number } | { error: "remove"; sequence: number; code: number } | { error: "not_verified"; sequence: number } | { error: "store"; store: StoreError };
+export type RestorePointError = { error: "unreadable"; reason: UnknownReason } | { error: "invalid_name" } | { error: "not_found"; sequence: number } | { error: "remove"; sequence: number; code: number } | { error: "not_verified"; sequence: number } | { error: "cancelled" } | { error: "store"; store: StoreError };
 
 export type RestorePointList = RestorePointList_Serialize | RestorePointList_Deserialize;
 

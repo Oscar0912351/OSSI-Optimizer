@@ -1,3 +1,4 @@
+use ossi_engine::measure::Cancel;
 use ossi_engine::restore_points::{self, CreatedPoint, RestorePointList};
 use ossi_engine::store::Store;
 use ossi_engine::ComScope;
@@ -34,7 +35,7 @@ pub async fn restore_point_create(
         let _task = state.begin()?;
         let _com = ComScope::enter();
         let store = Store::system()?;
-        Ok(restore_points::create(&store, &name)?)
+        Ok(restore_points::create(&store, &name, &Cancel::new())?)
     })
     .await;
     logged("restore_point_create", result)
@@ -51,7 +52,7 @@ pub async fn restore_point_delete(
         let _task = state.begin()?;
         let _com = ComScope::enter();
         let store = Store::system()?;
-        Ok(restore_points::delete(&store, sequence)?)
+        Ok(restore_points::delete(&store, sequence, &Cancel::new())?)
     })
     .await;
     logged("restore_point_delete", result)

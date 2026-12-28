@@ -9,7 +9,6 @@
 //! restore itself (05 §4).
 
 use std::collections::HashMap;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,7 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 use crate::apply::RestorePoints;
+use crate::measure::Cancel;
 use crate::ops::WindowsRestorePoints;
 use crate::profile::{storage, ProbeResult, UnknownReason};
 use crate::run::{RestoreOutcome, RestorePoint};
@@ -151,6 +151,8 @@ pub enum RestorePointError {
     Remove { sequence: u32, code: u32 },
     #[error("restore point {sequence} was not confirmed when read back")]
     NotVerified { sequence: u32 },
+    #[error("the restore point change was cancelled")]
+    Cancelled,
     #[error("{store}")]
     Store { store: StoreError },
 }
@@ -327,15 +329,21 @@ pub fn list(store: Option<&Store>) -> Result<RestorePointList, RestorePointError
     })
 }
 
-/// Reads the list until `done` holds or `SETTLE` has passed. Returns the
-/// last list read and whether `done` held.
-fn settle(
-    store: &Store,
+/// Reads the list until `done` holds, `limit` has passed or `cancel` is
+/// cancelled. Returns the last list read and whether `done` held.
+fn settle_with(
+    limit: Duration,
+    step: Duration,
+    cancel: &Cancel,
+    mut read: impl FnMut() -> Result<RestorePointList, RestorePointError>,
     done: impl Fn(&RestorePointList) -> bool,
 ) -> Result<(RestorePointList, bool), RestorePointError> {
     let started = Instant::now();
     loop {
-        let list = list(Some(store))?;
+        if cancel.is_cancelled() {
+            return Err(RestorePointError::Cancelled);
+        }
+        let list = read()?;
         if done(&list) {
             log::info!(
                 "restore points: the list had the change after {} ms",
@@ -343,25 +351,35 @@ fn settle(
             );
             return Ok((list, true));
         }
-        if started.elapsed() >= SETTLE {
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
             return Ok((list, false));
         }
-        thread::sleep(SETTLE_STEP);
+        if cancel.wait_until(Instant::now() + step.min(left)) {
+            return Err(RestorePointError::Cancelled);
+        }
     }
 }
 
-/// Creates a point with the user's name (17 §3). Windows' 24-hour limit
-/// holds: within it the outcome is `Reused`. A new point counts as created
-/// only once the list read back has it.
-pub fn create(store: &Store, name: &str) -> Result<CreatedPoint, RestorePointError> {
+fn create_with<R: RestorePoints + ?Sized>(
+    store: &Store,
+    name: &str,
+    windows: &mut R,
+    mut read: impl FnMut() -> Result<RestorePointList, RestorePointError>,
+    cancel: &Cancel,
+    limit: Duration,
+    step: Duration,
+) -> Result<CreatedPoint, RestorePointError> {
     let name = valid_name(name)?;
-    let _lock = store.lock()?;
-    let mut windows = WindowsRestorePoints;
-    let point = windows.begin(&name);
-    windows.end(&point);
+    let point = {
+        let _lock = store.lock()?;
+        let point = windows.begin(&name);
+        windows.end(&point);
+        point
+    };
     let list = if point.outcome == RestoreOutcome::Created {
         let sequence = point.sequence.unwrap_or_default();
-        let (list, found) = settle(store, |list| {
+        let (list, found) = settle_with(limit, step, cancel, &mut read, |list| {
             list.points
                 .iter()
                 .any(|p| i64::from(p.sequence) == sequence)
@@ -374,7 +392,7 @@ pub fn create(store: &Store, name: &str) -> Result<CreatedPoint, RestorePointErr
         }
         list
     } else {
-        list(Some(store))?
+        read()?
     };
     log::info!(
         "restore points: create \"{name}\" answered {:?} (sequence {:?}, code {:?})",
@@ -385,23 +403,53 @@ pub fn create(store: &Store, name: &str) -> Result<CreatedPoint, RestorePointErr
     Ok(CreatedPoint { point, list })
 }
 
-/// Deletes any point, Windows' own too (17 §4, F2), and returns the list
-/// read back without it.
-pub fn delete(store: &Store, sequence: u32) -> Result<RestorePointList, RestorePointError> {
-    let _lock = store.lock()?;
+/// Creates a point with the user's name (17 §3). Windows' 24-hour limit
+/// holds: within it the outcome is `Reused`. A new point counts as created
+/// only once the list read back has it.
+pub fn create(
+    store: &Store,
+    name: &str,
+    cancel: &Cancel,
+) -> Result<CreatedPoint, RestorePointError> {
+    let mut windows = WindowsRestorePoints;
+    create_with(
+        store,
+        name,
+        &mut windows,
+        || list(Some(store)),
+        cancel,
+        SETTLE,
+        SETTLE_STEP,
+    )
+}
+
+fn delete_with(
+    store: &Store,
+    sequence: u32,
+    mut read: impl FnMut() -> Result<RestorePointList, RestorePointError>,
+    remove: impl FnOnce(u32) -> u32,
+    cancel: &Cancel,
+    limit: Duration,
+    step: Duration,
+) -> Result<RestorePointList, RestorePointError> {
     let exists = |list: &RestorePointList| list.points.iter().any(|p| p.sequence == sequence);
-    if !exists(&list(None)?) {
-        return Err(RestorePointError::NotFound { sequence });
+    {
+        // The lock covers only the change itself; Windows can take up to
+        // 90 s to list the point, and nobody else may be kept out that long.
+        let _lock = store.lock()?;
+        if !exists(&read()?) {
+            return Err(RestorePointError::NotFound { sequence });
+        }
+        let status = remove(sequence);
+        if status != ERROR_SUCCESS.0 {
+            log::warn!("restore points: {sequence} could not be deleted: {status:#010x}");
+            return Err(RestorePointError::Remove {
+                sequence,
+                code: status,
+            });
+        }
     }
-    let status = restore::remove(sequence);
-    if status != ERROR_SUCCESS {
-        log::warn!("restore points: {sequence} could not be deleted: {status:?}");
-        return Err(RestorePointError::Remove {
-            sequence,
-            code: status.0,
-        });
-    }
-    let (after, gone) = settle(store, |list| !exists(list))?;
+    let (after, gone) = settle_with(limit, step, cancel, &mut read, |list| !exists(list))?;
     if !gone {
         log::warn!("restore points: {sequence} is still listed after deleting");
         return Err(RestorePointError::NotVerified { sequence });
@@ -410,9 +458,28 @@ pub fn delete(store: &Store, sequence: u32) -> Result<RestorePointList, RestoreP
     Ok(after)
 }
 
+/// Deletes any point, Windows' own too (17 §4, F2), and returns the list
+/// read back without it.
+pub fn delete(
+    store: &Store,
+    sequence: u32,
+    cancel: &Cancel,
+) -> Result<RestorePointList, RestorePointError> {
+    delete_with(
+        store,
+        sequence,
+        || list(Some(store)),
+        |sequence| restore::remove(sequence).0,
+        cancel,
+        SETTLE,
+        SETTLE_STEP,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apply::tests::temp_store;
 
     #[test]
     fn a_name_is_trimmed_and_limited() {
@@ -459,5 +526,177 @@ mod tests {
         assert_eq!(PointKind::from_type(Some(18)), PointKind::Update);
         assert_eq!(PointKind::from_type(Some(99)), PointKind::Other);
         assert_eq!(PointKind::from_type(None), PointKind::Other);
+    }
+
+    fn list_with(sequences: &[u32], read_at: OffsetDateTime) -> RestorePointList {
+        RestorePointList {
+            drive: "C:".into(),
+            protection: SystemProtection::Unknown,
+            space: None,
+            points: sequences
+                .iter()
+                .map(|&sequence| WindowsPoint {
+                    sequence,
+                    name: "point".into(),
+                    kind: PointKind::Other,
+                    created_at: None,
+                    run: None,
+                    by_ossi: false,
+                })
+                .collect(),
+            read_at,
+        }
+    }
+
+    struct FakePoints {
+        outcome: RestoreOutcome,
+        sequence: Option<i64>,
+        ended: bool,
+    }
+
+    impl RestorePoints for FakePoints {
+        fn begin(&mut self, _description: &str) -> RestorePoint {
+            RestorePoint {
+                outcome: self.outcome,
+                sequence: self.sequence,
+                created_at: None,
+                code: None,
+                duration_ms: Some(0),
+            }
+        }
+
+        fn end(&mut self, _point: &RestorePoint) {
+            self.ended = true;
+        }
+    }
+
+    #[test]
+    fn creating_settles_without_holding_the_store_lock() {
+        let temp = temp_store();
+        let store = &temp.store;
+        let cancel = Cancel::new();
+        let mut fake = FakePoints {
+            outcome: RestoreOutcome::Created,
+            sequence: Some(7),
+            ended: false,
+        };
+        let mut reads = 0u32;
+        let mut lock_free = Vec::new();
+        let created = create_with(
+            store,
+            "Before drivers",
+            &mut fake,
+            || {
+                reads += 1;
+                lock_free.push(store.lock().is_ok());
+                let sequences: &[u32] = if reads > 1 { &[7] } else { &[] };
+                Ok(list_with(sequences, OffsetDateTime::UNIX_EPOCH))
+            },
+            &cancel,
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+        );
+        let created = match created {
+            Ok(created) => created,
+            Err(error) => panic!("create failed: {error}"),
+        };
+        assert_eq!(created.point.sequence, Some(7));
+        assert!(fake.ended);
+        assert_eq!(reads, 2);
+        assert_eq!(
+            lock_free,
+            vec![true, true],
+            "the store lock must be free while Windows settles"
+        );
+    }
+
+    #[test]
+    fn deleting_settles_without_holding_the_store_lock() {
+        let temp = temp_store();
+        let store = &temp.store;
+        let cancel = Cancel::new();
+        let removed = std::cell::Cell::new(false);
+        let mut lock_free = Vec::new();
+        let after = delete_with(
+            store,
+            7,
+            || {
+                lock_free.push(store.lock().is_ok());
+                let sequences: &[u32] = if removed.get() { &[] } else { &[7] };
+                Ok(list_with(sequences, OffsetDateTime::UNIX_EPOCH))
+            },
+            |_| {
+                removed.set(true);
+                0
+            },
+            &cancel,
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+        );
+        let after = match after {
+            Ok(after) => after,
+            Err(error) => panic!("delete failed: {error}"),
+        };
+        assert!(after.points.is_empty());
+        assert_eq!(
+            lock_free.first().copied(),
+            Some(false),
+            "the check and removal happen under the lock"
+        );
+        assert!(
+            lock_free[1..].iter().all(|free| *free),
+            "settle must not hold the lock: {lock_free:?}"
+        );
+    }
+
+    #[test]
+    fn settling_stops_when_cancelled() {
+        let temp = temp_store();
+        let cancel = Cancel::new();
+        let mut fake = FakePoints {
+            outcome: RestoreOutcome::Created,
+            sequence: Some(7),
+            ended: false,
+        };
+        let started = Instant::now();
+        let result = create_with(
+            &temp.store,
+            "Before drivers",
+            &mut fake,
+            || {
+                cancel.cancel();
+                Ok(list_with(&[], OffsetDateTime::UNIX_EPOCH))
+            },
+            &cancel,
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+        );
+        assert!(matches!(result, Err(RestorePointError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn creating_fails_when_the_point_never_shows_up() {
+        let temp = temp_store();
+        let mut fake = FakePoints {
+            outcome: RestoreOutcome::Created,
+            sequence: Some(7),
+            ended: false,
+        };
+        let started = Instant::now();
+        let result = create_with(
+            &temp.store,
+            "Before drivers",
+            &mut fake,
+            || Ok(list_with(&[], OffsetDateTime::UNIX_EPOCH)),
+            &Cancel::new(),
+            Duration::from_millis(60),
+            Duration::from_millis(5),
+        );
+        assert!(matches!(
+            result,
+            Err(RestorePointError::NotVerified { sequence: 7 })
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

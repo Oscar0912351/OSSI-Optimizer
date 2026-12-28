@@ -230,7 +230,7 @@ impl Cancel {
     }
 
     /// Waits until `deadline`. `true` when cancelled first.
-    fn wait_until(&self, deadline: Instant) -> bool {
+    pub(crate) fn wait_until(&self, deadline: Instant) -> bool {
         let (flag, wake) = &*self.0;
         let mut cancelled = flag.lock().unwrap_or_else(PoisonError::into_inner);
         loop {

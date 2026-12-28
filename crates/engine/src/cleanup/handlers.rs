@@ -5,6 +5,7 @@
 
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_ABORT, S_FALSE, S_OK};
@@ -41,15 +42,27 @@ impl Drop for Permit {
     }
 }
 
-/// Waits for a free slot, so at most `PARALLEL` sources read the drive.
-pub(crate) fn permit() -> Permit {
+/// Waits for a free slot until `deadline`, so at most `PARALLEL` sources read
+/// the drive. `None` when cancelled or the wait timed out; a source then
+/// leaves without taking a slot.
+pub(crate) fn permit(cancel: &Cancel, deadline: Instant) -> Option<Permit> {
     let (free, wake) = gate();
     let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
-    while *free == 0 {
-        free = wake.wait(free).unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if *free > 0 {
+            *free -= 1;
+            return Some(Permit);
+        }
+        if cancel.is_cancelled() || Instant::now() >= deadline {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let step = left.min(Duration::from_millis(100));
+        let (guard, _) = wake
+            .wait_timeout(free, step)
+            .unwrap_or_else(PoisonError::into_inner);
+        free = guard;
     }
-    *free -= 1;
-    Permit
 }
 
 #[allow(
@@ -289,12 +302,13 @@ pub(crate) fn handle(
 }
 
 /// Runs `work` on a thread of its own in a single-threaded apartment, as
-/// the handlers expect, and hands back the result.
+/// the handlers expect, and hands back the result. `Err` when the thread
+/// could not start.
 pub(crate) fn on_sta<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
-) -> mpsc::Receiver<T> {
+) -> std::io::Result<mpsc::Receiver<T>> {
     let (send, receive) = mpsc::channel();
-    let spawned = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("cleanup-handler".into())
         .spawn(move || {
             // SAFETY: balanced by CoUninitialize below when it succeeded;
@@ -308,9 +322,73 @@ pub(crate) fn on_sta<T: Send + 'static>(
                 unsafe { CoUninitialize() };
             }
             let _ = send.send(result);
-        });
-    if let Err(error) = spawned {
-        log::warn!("cleanup: a handler thread could not start: {error}");
+        })?;
+    Ok(receive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex as TestMutex, MutexGuard};
+    use std::thread;
+
+    fn exclusive() -> MutexGuard<'static, ()> {
+        static LOCK: TestMutex<()> = TestMutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    receive
+
+    fn hold_all() -> Vec<Permit> {
+        let cancel = Cancel::new();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        (0..PARALLEL)
+            .filter_map(|_| permit(&cancel, deadline))
+            .collect()
+    }
+
+    #[test]
+    fn a_source_waiting_for_a_slot_gives_up_at_the_deadline() {
+        let _exclusive = exclusive();
+        let held = hold_all();
+        assert_eq!(held.len(), PARALLEL);
+        let cancel = Cancel::new();
+        let (send, receive) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let started = Instant::now();
+            let got = permit(&cancel, started + Duration::from_millis(60));
+            let _ = send.send((got.is_some(), started.elapsed()));
+        });
+        let answer = receive.recv_timeout(Duration::from_millis(700));
+        drop(held);
+        let _ = handle.join();
+        let Ok((got, elapsed)) = answer else {
+            panic!("the wait did not end at its deadline");
+        };
+        assert!(!got);
+        assert!(elapsed < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_source_waiting_for_a_slot_leaves_when_cancelled() {
+        let _exclusive = exclusive();
+        let held = hold_all();
+        assert_eq!(held.len(), PARALLEL);
+        let cancel = Cancel::new();
+        let waiter_cancel = cancel.clone();
+        let (send, receive) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let started = Instant::now();
+            let got = permit(&waiter_cancel, started + Duration::from_secs(30));
+            let _ = send.send((got.is_some(), started.elapsed()));
+        });
+        thread::sleep(Duration::from_millis(60));
+        cancel.cancel();
+        let answer = receive.recv_timeout(Duration::from_millis(700));
+        drop(held);
+        let _ = handle.join();
+        let Ok((got, elapsed)) = answer else {
+            panic!("cancelling did not wake the wait");
+        };
+        assert!(!got);
+        assert!(elapsed < Duration::from_secs(1));
+    }
 }

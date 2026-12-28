@@ -524,7 +524,8 @@ fn restore_point_create_and_delete() {
     }
     let _com = ComScope::enter();
     let store = ossi_engine::store::Store::system().unwrap();
-    let created = restore_points::create(&store, "OSSI Optimizer · VM test").unwrap();
+    let cancel = ossi_engine::measure::Cancel::new();
+    let created = restore_points::create(&store, "OSSI Optimizer · VM test", &cancel).unwrap();
     match created.point.outcome {
         RestoreOutcome::Created => {
             let sequence = u32::try_from(created.point.sequence.unwrap()).unwrap();
@@ -535,13 +536,13 @@ fn restore_point_create_and_delete() {
                 .find(|p| p.sequence == sequence)
                 .unwrap();
             assert!(point.by_ossi, "marked as OSSI's");
-            let after = restore_points::delete(&store, sequence).unwrap();
+            let after = restore_points::delete(&store, sequence, &cancel).unwrap();
             assert!(
                 after.points.iter().all(|p| p.sequence != sequence),
                 "deleted"
             );
             assert!(matches!(
-                restore_points::delete(&store, sequence),
+                restore_points::delete(&store, sequence, &cancel),
                 Err(restore_points::RestorePointError::NotFound { .. })
             ));
         }
