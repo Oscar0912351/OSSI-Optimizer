@@ -746,10 +746,12 @@ export const useFlow = create<Flow>((set, get) => {
         await commands.launchRun();
         const [startup, info, prefs, app] = await Promise.all([commands.startupCheck(), commands.catalogInfo(), commands.uiPrefs(), commands.appInfo()]);
         const screen = fromStartup(startup);
+        const quarantined = "quarantined" in startup ? startup.quarantined.length : 0;
         // B44: the sign-in screen shows once, the first time the app reaches the start screen.
         const welcome = screen.name === "idle" && !prefs.welcomed;
         set({ screen, catalog: Object.fromEntries(info.map((t) => [t.id, t])), prefs, version: app.version, accountOpen: welcome });
         if (welcome) void get().setPrefs({ welcomed: true });
+        if (quarantined > 0) get().pushFailure(en.toast.damagedRuns(quarantined));
         if (screen.name === "waiting") await get().checkWaiting();
       } catch (error) {
         fail(error);

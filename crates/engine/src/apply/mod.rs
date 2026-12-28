@@ -475,23 +475,6 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
         return Ok(true);
     }
 
-    // 05 §5.2: owned by an earlier run, but changed by something else since.
-    // That ownership closes; the value now becomes the new original.
-    for (_, read) in &pending {
-        if let Some(owner) = owners.remove(&read.target.place_key()) {
-            let earlier = &mut runs[owner.run];
-            let tweak_id = earlier.items[owner.item].tweak.clone();
-            earlier.undo.push(UndoRecord {
-                at: OffsetDateTime::now_utc(),
-                tweak: tweak_id,
-                status: UndoStatus::ChangedByOthers,
-                released: vec![owner.op],
-                error: None,
-            });
-            cx.store.save_run_quick(earlier)?;
-        }
-    }
-
     let mut ops = Vec::new();
     for (op_index, read) in &pending {
         let op = &tweak.ops[*op_index];
@@ -516,13 +499,31 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
             }
         }
     }
-    // 05 §2: the snapshot is on disk before the first write.
+    // 05 §2: the snapshot is on disk, flushed, before the first write and
+    // before an earlier run's ownership of the place is closed.
     run.items[index].snapshot = Some(Snapshot {
         taken_at: OffsetDateTime::now_utc(),
         ops: ops.clone(),
     });
     run.items[index].status = ItemStatus::Writing;
-    cx.store.save_run_quick(run)?;
+    cx.store.save_run(run)?;
+
+    // 05 §5.2: owned by an earlier run, but changed by something else since.
+    // That ownership closes; the value now becomes the new original.
+    for (_, read) in &pending {
+        if let Some(owner) = owners.remove(&read.target.place_key()) {
+            let earlier = &mut runs[owner.run];
+            let tweak_id = earlier.items[owner.item].tweak.clone();
+            earlier.undo.push(UndoRecord {
+                at: OffsetDateTime::now_utc(),
+                tweak: tweak_id,
+                status: UndoStatus::ChangedByOthers,
+                released: vec![owner.op],
+                error: None,
+            });
+            cx.store.save_run(earlier)?;
+        }
+    }
 
     let mut attempted = 0;
     let mut failure = None;
@@ -676,7 +677,7 @@ pub fn apply(
                     status: ItemStatus::Cancelled,
                 }));
             }
-            store.save_run_quick(&run)?;
+            store.save_run(&run)?;
             break;
         }
         if let Some(q) = tweak.requires.iter().find(|q| {
@@ -704,10 +705,9 @@ pub fn apply(
                 tweak,
             )?;
         }
-        // One save per change, without a flush: the file is replaced whole,
-        // and the states that must survive a power cut are saved around this
-        // loop. Flushing 58 times made the disk the slowest part of a run.
-        store.save_run_quick(&run)?;
+        // Each tweak's result is flushed with its snapshot before the next
+        // tweak begins, so a power cut can never lose which changes stand.
+        store.save_run(&run)?;
         on_update(ApplyUpdate::Progress(&ApplyProgress {
             run: run.id.clone(),
             tweak: tweak.id.clone(),

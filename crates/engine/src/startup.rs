@@ -36,12 +36,24 @@ pub enum Startup {
     /// nothing else may run. The message is the engine's own error text.
     RecoveryFailed { message: String },
     /// Interrupted runs were cleaned up (05 §7.4), newest first.
-    Recovered { os: OsInfo, runs: Vec<RunSummary> },
+    Recovered {
+        os: OsInfo,
+        runs: Vec<RunSummary>,
+        /// Damaged run files moved aside during this start.
+        quarantined: Vec<String>,
+    },
     /// A run still waits for a restart, a sign-out or Windows (05 §3, §8.3).
-    Waiting { os: OsInfo, run: Box<Run> },
+    Waiting {
+        os: OsInfo,
+        run: Box<Run>,
+        /// Damaged run files moved aside during this start.
+        quarantined: Vec<String>,
+    },
     Ready {
         os: OsInfo,
         last: Option<RunSummary>,
+        /// Damaged run files moved aside during this start.
+        quarantined: Vec<String>,
     },
 }
 
@@ -66,13 +78,17 @@ pub fn check(catalog: &Catalog) -> Startup {
         Err(StoreError::Busy) => return Startup::Busy,
         Err(error) => return Startup::DataFolder { error },
     }
-    let runs = match store.runs() {
-        Ok(runs) => runs,
+    let (runs, quarantined) = match store.runs_checked() {
+        Ok(result) => result,
         Err(error) => return Startup::DataFolder { error },
     };
     if runs.iter().any(|run| run.state == RunState::Applying) {
         return match recover(&store, catalog) {
-            Ok(runs) => Startup::Recovered { os, runs },
+            Ok(runs) => Startup::Recovered {
+                os,
+                runs,
+                quarantined,
+            },
             Err(Failure::Apply(ApplyError::Store {
                 store: StoreError::Busy,
             })) => Startup::Busy,
@@ -86,6 +102,7 @@ pub fn check(catalog: &Catalog) -> Startup {
             return Startup::Waiting {
                 os,
                 run: Box::new(run),
+                quarantined,
             }
         }
         Ok(None) => {}
@@ -96,7 +113,11 @@ pub fn check(catalog: &Catalog) -> Startup {
         }
     }
     let last = runs.last().map(Run::summary);
-    Startup::Ready { os, last }
+    Startup::Ready {
+        os,
+        last,
+        quarantined,
+    }
 }
 
 /// 05 §7.4: the operations need the profile (the user's hive, devices), so

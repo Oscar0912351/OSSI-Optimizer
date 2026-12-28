@@ -75,6 +75,8 @@ pub(crate) struct Fake {
     pub(crate) unreadable: BTreeSet<String>,
     /// Reading this value succeeds, but the place is no longer listed.
     pub(crate) missing: BTreeSet<String>,
+    /// Taking the snapshot of this value fails.
+    pub(crate) fail_snapshot: BTreeSet<String>,
     pub(crate) writes: Vec<String>,
 }
 
@@ -155,7 +157,15 @@ impl OpSystem for Fake {
         _op: &Operation,
         target: &Target,
     ) -> Result<(OpValue, Vec<Created>), OpFailure> {
-        Ok((self.value(&key_of(target)), Vec::new()))
+        let key = key_of(target);
+        if self.fail_snapshot.contains(&key) {
+            return Err(OpFailure::new(
+                FailReason::AccessDenied,
+                5,
+                "the snapshot could not be read",
+            ));
+        }
+        Ok((self.value(&key), Vec::new()))
     }
 
     fn write(&mut self, op: &Operation, target: &Target) -> Result<(), OpFailure> {
@@ -1320,6 +1330,152 @@ fn recovering_a_written_sign_out_tweak_leaves_the_run_waiting() {
         crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
         Some(id)
     );
+}
+
+#[test]
+fn a_failed_snapshot_leaves_the_earlier_runs_ownership_alone() {
+    let temp = temp_store();
+    let first_catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let mut fake = Fake::default();
+    let first = run_plan(&temp, &first_catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(fake.value("X"), OpValue::Dword(1));
+
+    // Something else changes the value that the first run owns.
+    fake.values.insert("X".into(), OpValue::Dword(5));
+    fake.writes.clear();
+    fake.fail_snapshot.insert("Z".into());
+    let text = tweak("test.multi", "allin", "", &[&reg("X"), &reg("Z")]);
+    let second_catalog = Catalog::parse(&[("gaming", &text)]).unwrap();
+    let second = run_plan(&temp, &second_catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert!(matches!(
+        status(&second, "test.multi"),
+        ItemStatus::Skipped(SkipCause::Unknown(_))
+    ));
+    assert!(fake.writes.is_empty());
+    assert!(stored(&temp, &first.id).undo.is_empty());
+    let owners = owned(&temp.store.runs().unwrap(), &first_catalog);
+    assert!(owners[&first.id].undoable.contains(&"test.x".to_owned()));
+    assert!(!owners
+        .values()
+        .any(|owned| owned.undoable.contains(&"test.multi".to_owned())));
+}
+
+#[test]
+fn the_snapshot_before_a_write_is_flushed_to_disk() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let mut fake = Fake::default();
+    temp.store.clear_saves();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    let run_file = format!("{}.json", run.id);
+    let saves: Vec<_> = temp
+        .store
+        .saves()
+        .into_iter()
+        .filter(|(path, _)| path.file_name().and_then(|n| n.to_str()) == Some(&run_file))
+        .collect();
+    assert_eq!(
+        saves.len(),
+        5,
+        "started, restore point, snapshot, result, end"
+    );
+    assert!(
+        saves.iter().all(|(_, durable)| *durable),
+        "every state change of the run must survive a power cut: {saves:?}"
+    );
+
+    // Cancelling the rest of the plan is saved durably too.
+    temp.store.clear_saves();
+    let scan = scan(&catalog, &mut fake);
+    let cancel = Cancel::new();
+    cancel.cancel();
+    let cancelled = apply(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &mut Points::default(),
+        &scan,
+        PlanKind::AllIn,
+        &[],
+        None,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    let run_file = format!("{}.json", cancelled.id);
+    let saves: Vec<_> = temp
+        .store
+        .saves()
+        .into_iter()
+        .filter(|(path, _)| path.file_name().and_then(|n| n.to_str()) == Some(&run_file))
+        .collect();
+    assert!(
+        saves.iter().all(|(_, durable)| *durable),
+        "a cancelled run must survive a power cut: {saves:?}"
+    );
+}
+
+#[test]
+fn closing_earlier_ownership_is_flushed_after_the_new_snapshot() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let mut fake = Fake::default();
+    let first = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    fake.values.insert("X".into(), OpValue::Dword(5));
+    temp.store.clear_saves();
+    let second = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+
+    let log = temp.store.saves();
+    let first_file = format!("{}.json", first.id);
+    let release = log
+        .iter()
+        .position(|(path, _)| path.file_name().and_then(|n| n.to_str()) == Some(&first_file))
+        .expect("the earlier run was saved when its ownership closed");
+    assert!(log[release].1, "closing ownership must be flushed");
+    let new_before: Vec<_> = log[..release]
+        .iter()
+        .filter(|(path, _)| path.file_name().and_then(|n| n.to_str()) != Some(&first_file))
+        .collect();
+    assert!(
+        new_before.len() >= 3,
+        "started, restore point and the new snapshot come before the old owner is released: {log:?}"
+    );
+    assert!(new_before.iter().all(|(_, durable)| *durable));
+    assert!(log.iter().all(|(_, durable)| *durable));
+    assert_eq!(stored(&temp, &first.id).undo[0].released, [0]);
+    assert_eq!(stored(&temp, &first.id).undo[0].tweak, "test.x");
+    assert_eq!(
+        stored(&temp, &second.id).items[0].status,
+        ItemStatus::Applied
+    );
+}
+
+#[test]
+fn a_corrupt_run_file_is_moved_aside_and_does_not_break_history() {
+    let temp = temp_store();
+    let catalog = catalog();
+    let mut fake = Fake::default();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::Optimized, &[]).unwrap();
+    let corrupt_id = "0000000000000001";
+    assert_ne!(corrupt_id, run.id);
+    let corrupt = temp.path.join("runs").join(format!("{corrupt_id}.json"));
+    std::fs::write(&corrupt, "{ this is not a run").unwrap();
+
+    let runs = temp.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, run.id);
+    assert!(!corrupt.exists(), "the damaged file was left in runs");
+    let moved = temp
+        .path
+        .join("runs-corrupt")
+        .join(format!("{corrupt_id}.json"));
+    assert_eq!(
+        std::fs::read_to_string(&moved).unwrap(),
+        "{ this is not a run"
+    );
+
+    let history = overview(&temp.store, &catalog).unwrap();
+    assert_eq!(history.runs.len(), 1);
 }
 
 #[test]

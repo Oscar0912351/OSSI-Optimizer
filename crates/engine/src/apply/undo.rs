@@ -12,9 +12,7 @@ use super::{
     OpSystem, Owner, RestorePoints,
 };
 use crate::catalog::{Catalog, OpRead, Reboot};
-use crate::run::{
-    FailReason, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus,
-};
+use crate::run::{FailReason, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus};
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -175,12 +175,12 @@ mockIPC(
         return lastRun && lastRun.state === "pending_reboot" ? lastRun.id : null;
       case "startup_check":
         if (startMode === "waiting") {
-          return { state: "waiting", os: OS_INFO, run: buildWaitingRun() };
+          return { state: "waiting", os: OS_INFO, run: buildWaitingRun(), quarantined: [] };
         }
         if (lastRun && lastRun.state === "pending_reboot") {
-          return { state: "waiting", os: OS_INFO, run: lastRun };
+          return { state: "waiting", os: OS_INFO, run: lastRun, quarantined: [] };
         }
-        return { state: "ready", os: OS_INFO, last: lastRun ? buildRunSummary(lastRun) : null };
+        return { state: "ready", os: OS_INFO, last: lastRun ? buildRunSummary(lastRun) : null, quarantined: [] };
       case "account_status": {
         const handle = params.get("handle");
         return handle ? { state: "signed_in", handle, display_name: null, avatar: null, offline: false } : { state: "guest" };

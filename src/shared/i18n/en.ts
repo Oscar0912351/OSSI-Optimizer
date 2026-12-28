@@ -916,6 +916,8 @@ export const en = {
     keep: "Keep in plans",
     kept: (name: string) => `${name} is back in future plans`,
     openFailed: "The page could not be opened.",
+    damagedRuns: (n: number) =>
+      `${n} damaged history ${n === 1 ? "entry was" : "entries were"} left out of History and kept aside.`,
   },
   account: {
     signIn: "Sign in",

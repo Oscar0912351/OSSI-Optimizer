@@ -21,6 +21,7 @@ use crate::sys::{acl, shell, token};
 
 const FOLDER: &str = "OSSI Optimizer";
 const RUNS: &str = "runs";
+const RUNS_CORRUPT: &str = "runs-corrupt";
 const CLEANUPS: &str = "cleanups";
 const PREFERENCES: &str = "preferences.json";
 const LOCK: &str = "apply.lock";
@@ -198,15 +199,24 @@ impl Store {
         }
     }
 
-    /// Every run, oldest first.
+    /// Every run, oldest first. A damaged run file is moved aside to
+    /// `runs-corrupt` instead of breaking the rest (05 §7.4).
     pub fn runs(&self) -> Result<Vec<Run>, StoreError> {
+        self.runs_checked().map(|(runs, _)| runs)
+    }
+
+    /// As `runs`, and the ids of damaged run files moved aside just now.
+    pub(crate) fn runs_checked(&self) -> Result<(Vec<Run>, Vec<String>), StoreError> {
         let dir = self.runs_dir();
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), Vec::new()))
+            }
             Err(error) => return Err(io(&dir, "read", error)),
         };
         let mut runs = Vec::new();
+        let mut quarantined = Vec::new();
         for entry in entries {
             let path = entry.map_err(|e| io(&dir, "read", e))?.path();
             let Some(id) = path
@@ -219,10 +229,40 @@ impl Store {
             if !valid_run_id(id) {
                 continue;
             }
-            runs.push(read_run(&path)?);
+            match read_run(&path) {
+                Ok(run) => runs.push(run),
+                Err(StoreError::Corrupt { .. }) => match self.quarantine_run(&path, id) {
+                    Ok(()) => {
+                        log::warn!(
+                            "store: damaged run file {id} was moved to {RUNS_CORRUPT} and left out"
+                        );
+                        quarantined.push(id.to_owned());
+                    }
+                    Err(error) => {
+                        log::error!(
+                            "store: damaged run file {} could not be moved aside: {error}",
+                            path.display()
+                        );
+                    }
+                },
+                Err(error) => return Err(error),
+            }
         }
         runs.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(runs)
+        quarantined.sort();
+        Ok((runs, quarantined))
+    }
+
+    fn quarantine_run(&self, path: &Path, id: &str) -> Result<(), StoreError> {
+        let dir = self.root.join(RUNS_CORRUPT);
+        fs::create_dir_all(&dir).map_err(|e| io(&dir, "created", e))?;
+        let mut target = dir.join(format!("{id}.json"));
+        let mut suffix = 1;
+        while target.exists() {
+            target = dir.join(format!("{id}-{suffix}.json"));
+            suffix += 1;
+        }
+        fs::rename(path, &target).map_err(|e| io(path, "moved aside", e))
     }
 
     pub fn run(&self, id: &str) -> Result<Option<Run>, StoreError> {
@@ -380,5 +420,31 @@ pub(crate) fn write_atomic_with(
         file.sync_all().map_err(|e| io(&temporary, "written", e))?;
     }
     drop(file);
-    fs::rename(&temporary, path).map_err(|e| io(path, "replaced", e))
+    fs::rename(&temporary, path).map_err(|e| io(path, "replaced", e))?;
+    #[cfg(test)]
+    lock(save_log()).push((path.to_path_buf(), durable));
+    Ok(())
+}
+
+#[cfg(test)]
+fn save_log() -> &'static Mutex<Vec<(PathBuf, bool)>> {
+    static LOG: OnceLock<Mutex<Vec<(PathBuf, bool)>>> = OnceLock::new();
+    LOG.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+impl Store {
+    /// Every atomic write under this store since it was last cleared:
+    /// the path and whether it was flushed.
+    pub(crate) fn saves(&self) -> Vec<(PathBuf, bool)> {
+        lock(save_log())
+            .iter()
+            .filter(|(path, _)| path.starts_with(&self.root))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn clear_saves(&self) {
+        lock(save_log()).retain(|(path, _)| !path.starts_with(&self.root));
+    }
 }

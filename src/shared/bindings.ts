@@ -2110,9 +2110,15 @@ export type Startup_Deserialize =
  */
 { state: "recovery_failed"; message: string } | 
 /**  Interrupted runs were cleaned up (05 §7.4), newest first. */
-{ state: "recovered"; os: OsInfo; runs: RunSummary_Deserialize[] } | 
+{ state: "recovered"; os: OsInfo; runs: RunSummary_Deserialize[]; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] } | 
 /**  A run still waits for a restart, a sign-out or Windows (05 §3, §8.3). */
-{ state: "waiting"; os: OsInfo; run: Run_Deserialize } | { state: "ready"; os: OsInfo; last?: RunSummary_Deserialize | null };
+{ state: "waiting"; os: OsInfo; run: Run_Deserialize; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] } | { state: "ready"; os: OsInfo; last?: RunSummary_Deserialize | null; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] };
 
 /**  Where the app starts. Every state but `Ready` is a screen of its own. */
 export type Startup_Serialize = 
@@ -2132,9 +2138,15 @@ export type Startup_Serialize =
  */
 { state: "recovery_failed"; message: string } | 
 /**  Interrupted runs were cleaned up (05 §7.4), newest first. */
-{ state: "recovered"; os: OsInfo; runs: RunSummary_Serialize[] } | 
+{ state: "recovered"; os: OsInfo; runs: RunSummary_Serialize[]; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] } | 
 /**  A run still waits for a restart, a sign-out or Windows (05 §3, §8.3). */
-{ state: "waiting"; os: OsInfo; run: Run_Serialize } | { state: "ready"; os: OsInfo; last: RunSummary_Serialize | null };
+{ state: "waiting"; os: OsInfo; run: Run_Serialize; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] } | { state: "ready"; os: OsInfo; last: RunSummary_Serialize | null; 
+/**  Damaged run files moved aside during this start. */
+quarantined: string[] };
 
 /**  One item whose status changed. */
 export type StatusChange = {
