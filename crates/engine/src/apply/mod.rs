@@ -24,8 +24,8 @@ use crate::ops::OpReader;
 use crate::planner::{self, Plan, PlanError, PlanItem, PlanKind, Preferences};
 use crate::profile::{Probe, RebootReason, SystemProfile, UnknownReason};
 use crate::run::{
-    new_run_id, Created, FailReason, ItemStatus, OpError, OpPhase, OpSnapshot, RestorePoint, Run,
-    RunItem, RunState, RunSummary, SkipCause, Snapshot, UndoRecord, UndoStatus, RUN_SCHEMA,
+    new_run_id_not_in, Created, FailReason, ItemStatus, OpError, OpPhase, OpSnapshot, RestorePoint,
+    Run, RunItem, RunState, RunSummary, SkipCause, Snapshot, UndoRecord, UndoStatus, RUN_SCHEMA,
 };
 use crate::scan::ScanResult;
 use crate::store::{Store, StoreError};
@@ -333,33 +333,38 @@ pub(crate) fn ownership(runs: &[Run]) -> BTreeMap<String, Owner> {
     owners
 }
 
-/// Reads back every written operation (05 §7.2). `Ok(true)` when Windows is
-/// still working on one of them.
-fn verify(sys: &mut impl OpSystem, tweak: &Tweak, ops: &[OpSnapshot]) -> Result<bool, OpError> {
+/// Reads back every place of the tweak that must end as wanted (05 §7.2):
+/// the operations written now and the ones already as wanted before. `Ok(true)`
+/// when Windows is still working on one of them.
+fn verify(
+    sys: &mut impl OpSystem,
+    tweak: &Tweak,
+    targets: &[(usize, Target)],
+) -> Result<bool, OpError> {
     let mut reads: BTreeMap<usize, Vec<OpRead>> = BTreeMap::new();
     let mut in_progress = false;
-    for snap in ops {
-        let op = &tweak.ops[snap.op];
-        if let Entry::Vacant(slot) = reads.entry(snap.op) {
+    for (op_index, target) in targets {
+        let op = &tweak.ops[*op_index];
+        if let Entry::Vacant(slot) = reads.entry(*op_index) {
             slot.insert(sys.read(op).map_err(|reason| {
                 OpFailure::new(FailReason::Unreadable, 0, reason.to_string())
-                    .at(snap.op, OpPhase::Verify)
+                    .at(*op_index, OpPhase::Verify)
             })?);
         }
-        let key = snap.target.place_key();
+        let key = target.place_key();
         let found = reads
-            .get(&snap.op)
+            .get(op_index)
             .and_then(|r| r.iter().find(|read| read.target.place_key() == key));
         match found {
             Some(read) if op.matches(read) => {}
-            Some(_) if sys.in_progress(op, &snap.target) => in_progress = true,
+            Some(_) if sys.in_progress(op, target) => in_progress = true,
             Some(read) => {
                 return Err(OpFailure::new(
                     FailReason::WrittenBack,
                     0,
                     format!("reads back as {:?}", read.current),
                 )
-                .at(snap.op, OpPhase::Verify))
+                .at(*op_index, OpPhase::Verify))
             }
             None => {
                 return Err(OpFailure::new(
@@ -367,34 +372,67 @@ fn verify(sys: &mut impl OpSystem, tweak: &Tweak, ops: &[OpSnapshot]) -> Result<
                     0,
                     "the place is gone after writing",
                 )
-                .at(snap.op, OpPhase::Verify))
+                .at(*op_index, OpPhase::Verify))
             }
         }
     }
     Ok(in_progress)
 }
 
+/// What rolling a tweak back did. `ChangedByOthers` means a place that held
+/// a value before is gone now, so that operation has nothing to restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rollback {
+    Restored,
+    ChangedByOthers,
+}
+
 /// Restores operations in reverse order and reads each back (05 §7.3).
-fn rollback(sys: &mut impl OpSystem, tweak: &Tweak, ops: &[OpSnapshot]) -> Result<(), OpError> {
+fn rollback(
+    sys: &mut impl OpSystem,
+    tweak: &Tweak,
+    ops: &[OpSnapshot],
+) -> Result<Rollback, OpError> {
+    let mut changed = false;
     for snap in ops.iter().rev() {
         let op = &tweak.ops[snap.op];
-        let expected = sys
-            .restore(op, snap)
-            .map_err(|f| f.at(snap.op, OpPhase::Restore))?
-            .unwrap_or_else(|| snap.before.clone());
-        let (now, _) = sys
-            .snapshot(op, &snap.target)
-            .map_err(|f| f.at(snap.op, OpPhase::Restore))?;
-        if !op.restored(&expected, &now) {
-            return Err(OpFailure::new(
-                FailReason::WrittenBack,
-                0,
-                format!("reads back as {now:?} after restoring {expected:?}"),
-            )
-            .at(snap.op, OpPhase::Restore));
+        let expected = match sys.restore(op, snap) {
+            Ok(value) => Some(value.unwrap_or_else(|| snap.before.clone())),
+            Err(failure) if failure.reason == FailReason::NotFound => {
+                if snap.before != OpValue::Absent {
+                    changed = true;
+                }
+                None
+            }
+            Err(failure) => return Err(failure.at(snap.op, OpPhase::Restore)),
+        };
+        let Some(expected) = expected else {
+            continue;
+        };
+        match sys.snapshot(op, &snap.target) {
+            Ok((now, _)) => {
+                if !op.restored(&expected, &now) {
+                    return Err(OpFailure::new(
+                        FailReason::WrittenBack,
+                        0,
+                        format!("reads back as {now:?} after restoring {expected:?}"),
+                    )
+                    .at(snap.op, OpPhase::Restore));
+                }
+            }
+            Err(failure) if failure.reason == FailReason::NotFound => {
+                if snap.before != OpValue::Absent {
+                    changed = true;
+                }
+            }
+            Err(failure) => return Err(failure.at(snap.op, OpPhase::Restore)),
         }
     }
-    Ok(())
+    Ok(if changed {
+        Rollback::ChangedByOthers
+    } else {
+        Rollback::Restored
+    })
 }
 
 pub(crate) fn status_after(tweak: &Tweak, in_progress: bool) -> ItemStatus {
@@ -534,9 +572,20 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
             break;
         }
     }
+    let targets: Vec<(usize, Target)> = reads
+        .iter()
+        .filter(|(op_index, read)| {
+            tweak.ops[*op_index].matches(read)
+                || item
+                    .changes
+                    .iter()
+                    .any(|change| change.target.place_key() == read.target.place_key())
+        })
+        .map(|(op_index, read)| (*op_index, read.target.clone()))
+        .collect();
     let outcome = match failure {
         Some(error) => Err(error),
-        None => verify(cx.sys, tweak, &ops),
+        None => verify(cx.sys, tweak, &targets),
     };
     let item_state = &mut run.items[index];
     let mut go_on = true;
@@ -545,7 +594,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
         Err(error) => {
             log_error(&tweak.id, &error);
             match rollback(cx.sys, tweak, &ops[..attempted]) {
-                Ok(()) => {
+                Ok(_) => {
                     item_state.status = ItemStatus::Failed;
                     item_state.error = Some(error);
                 }
@@ -613,10 +662,8 @@ pub fn apply(
     let order = ordered(&plan, catalog);
 
     let started = OffsetDateTime::now_utc();
-    let mut id = new_run_id(started);
-    while runs.iter().any(|r| r.id == id) {
-        id = format!("{:016x}", u64::from_str_radix(&id, 16).unwrap_or(0) + 1);
-    }
+    let taken: BTreeSet<String> = runs.iter().map(|run| run.id.clone()).collect();
+    let id = new_run_id_not_in(started, &taken);
     let mut run = Run {
         id,
         schema: RUN_SCHEMA,
@@ -787,10 +834,14 @@ pub(crate) fn recover_locked<S: OpSystem, P: RestorePoints>(
                             continue;
                         }
                     };
-                    match verify(cx.sys, tweak, ops) {
+                    let targets: Vec<(usize, Target)> = ops
+                        .iter()
+                        .map(|snap| (snap.op, snap.target.clone()))
+                        .collect();
+                    match verify(cx.sys, tweak, &targets) {
                         Ok(in_progress) => item.status = status_after(tweak, in_progress),
                         Err(_) => match rollback(cx.sys, tweak, ops) {
-                            Ok(()) => {
+                            Ok(_) => {
                                 item.status = ItemStatus::Failed;
                                 item.error = Some(
                                     OpFailure::new(

@@ -5,7 +5,16 @@ use tauri::AppHandle;
 
 use super::{blocking, logged};
 use crate::error::CommandError;
+use crate::state::AppState;
 use crate::update::{UpdateStatus, WhatsNew};
+
+fn guarded<T>(
+    state: &AppState,
+    work: impl FnOnce() -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    let _task = state.begin()?;
+    work()
+}
 
 /// The last known status, without a request. `dev`/`unchecked` until the
 /// first background check answers.
@@ -19,8 +28,10 @@ pub fn update_status(app: AppHandle) -> UpdateStatus {
 #[tauri::command]
 #[specta::specta]
 pub async fn update_check(app: AppHandle) -> Result<UpdateStatus, CommandError> {
-    let result = blocking(app, |app, _| {
-        crate::update::check_and_stage(app).map_err(CommandError::from)
+    let result = blocking(app, |app, state| {
+        guarded(state, || {
+            crate::update::check_and_stage(app).map_err(CommandError::from)
+        })
     })
     .await;
     logged("update_check", result)
@@ -51,4 +62,34 @@ pub fn update_whats_new() -> Option<WhatsNew> {
 pub fn update_whats_new_dismiss() -> Result<(), CommandError> {
     let result = crate::update::dismiss_whats_new().map_err(CommandError::from);
     logged("update_whats_new_dismiss", result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ossi_engine::catalog::Catalog;
+
+    #[test]
+    fn an_update_check_waits_while_another_task_runs() {
+        let Ok(catalog) = Catalog::embedded() else {
+            panic!("the embedded catalogue is valid");
+        };
+        let state = AppState::new(catalog, None);
+        let running = state.begin_apply();
+        assert!(running.is_ok());
+        let mut ran = false;
+        let blocked = guarded(&state, || {
+            ran = true;
+            Ok(())
+        });
+        assert!(matches!(blocked, Err(CommandError::TaskRunning)));
+        assert!(!ran);
+        drop(running);
+        assert!(guarded(&state, || {
+            ran = true;
+            Ok(())
+        })
+        .is_ok());
+        assert!(ran);
+    }
 }

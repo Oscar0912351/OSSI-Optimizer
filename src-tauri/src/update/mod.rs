@@ -14,18 +14,21 @@ mod verify;
 
 pub use notes::{ReleaseEntry, WhatsNew};
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ossi_engine::store::Store;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::events::{UpdateProgressEvent, UpdateStatusEvent};
+use crate::http::ChunkSink;
 use crate::state::AppState;
 
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(15);
@@ -44,6 +47,11 @@ const MANIFEST_LIMIT: usize = 1 << 20;
 const MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
 /// Progress events at most this often, in bytes.
 const PROGRESS_STEP: u64 = 256 * 1024;
+/// A manifest check, including redirects, must finish within this time.
+const MANIFEST_DEADLINE: Duration = Duration::from_secs(30);
+/// An installer download must finish within this time, however slowly the
+/// server trickles bytes; the per-operation WinHTTP timeout is only 10 s.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(60 * 60);
 
 /// Why a check, a download or an install did not go through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type, thiserror::Error)]
@@ -243,10 +251,12 @@ fn updates_dir() -> Result<PathBuf, UpdateError> {
 }
 
 fn fetch_manifest() -> Result<ReleaseManifest, UpdateError> {
+    let deadline = Instant::now() + MANIFEST_DEADLINE;
     let body = net::fetch(
         net::MANIFEST_URL,
         "application/json",
         MANIFEST_LIMIT,
+        deadline,
         &mut |_, _| {},
     )?;
     let mut manifest: ReleaseManifest =
@@ -381,8 +391,56 @@ fn cycle(app: &AppHandle, current: i64) -> Result<UpdateStatus, UpdateError> {
     Ok(status)
 }
 
-fn installer_path(dir: &std::path::Path, build_id: i64) -> PathBuf {
+fn installer_path(dir: &Path, build_id: i64) -> PathBuf {
     dir.join(format!("ossi-optimizer-update-{build_id}.exe"))
+}
+
+type InstallerFetch<'a> = &'a mut dyn for<'b> FnMut(ChunkSink<'b>) -> Result<(), UpdateError>;
+
+/// Streams the download through a temporary `.download` file while hashing
+/// the bytes, then verifies the digest and signature before putting the
+/// installer in place. Any failure removes the temporary file.
+fn write_installer(
+    path: &Path,
+    manifest: &ReleaseManifest,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+    fetch: InstallerFetch<'_>,
+) -> Result<(), UpdateError> {
+    let temp = path.with_extension("download");
+    let local = |action: &str, error: std::io::Error| UpdateError::Local {
+        message: format!("{} could not be {action}: {error}", temp.display()),
+    };
+    let mut file = std::fs::File::create(&temp).map_err(|error| local("written", error))?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    let result = {
+        let mut on_chunk = |chunk: &[u8], _read: u64, announced: Option<u64>| {
+            file.write_all(chunk)
+                .map_err(|error| format!("{} could not be written: {error}", temp.display()))?;
+            hasher.update(chunk);
+            downloaded += chunk.len() as u64;
+            progress(downloaded, announced);
+            Ok(())
+        };
+        fetch(&mut on_chunk)
+    };
+    if let Err(error) = result {
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    drop(file);
+    let digest = hasher.finalize();
+    if let Err(error) = verify::verify_digest(&verify::digest_hex(digest.as_slice()), manifest) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    std::fs::rename(&temp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        UpdateError::Local {
+            message: format!("{} could not be replaced: {error}", path.display()),
+        }
+    })
 }
 
 /// Downloads and verifies the installer into the protected updates folder,
@@ -400,42 +458,38 @@ fn download(app: &AppHandle, manifest: &ReleaseManifest) -> Result<PathBuf, Upda
     }
     let dir = updates_dir()?;
     let path = installer_path(&dir, manifest.build_id);
-    if let Ok(bytes) = std::fs::read(&path) {
-        if verify::verify_installer(&bytes, manifest).is_ok() {
-            log::info!("update: reusing {}", path.display());
-            return Ok(path);
-        }
-        let _ = std::fs::remove_file(&path);
+    if verify::verify_file(&path, manifest).is_ok() {
+        log::info!("update: reusing {}", path.display());
+        return Ok(path);
     }
+    let _ = std::fs::remove_file(&path);
     if let Some(current) = local_build_id() {
         install::tidy(&dir, current);
     }
     let total = manifest.size;
     let mut sent = 0u64;
-    let bytes = net::fetch(
-        &manifest.url,
-        "application/octet-stream",
-        MAX_INSTALLER_BYTES as usize,
-        &mut |downloaded, announced| {
-            if downloaded >= sent + PROGRESS_STEP || Some(downloaded) == announced {
-                sent = downloaded;
-                let progress = UpdateProgress {
-                    downloaded,
-                    total: announced.unwrap_or(total).max(downloaded),
-                };
-                if let Err(error) = UpdateProgressEvent(progress).emit(app) {
-                    log::warn!("update: progress could not be sent: {error}");
-                }
+    let deadline = Instant::now() + DOWNLOAD_DEADLINE;
+    let mut progress = |downloaded: u64, announced: Option<u64>| {
+        if downloaded >= sent + PROGRESS_STEP || Some(downloaded) == announced {
+            sent = downloaded;
+            let progress = UpdateProgress {
+                downloaded,
+                total: announced.unwrap_or(total).max(downloaded),
+            };
+            if let Err(error) = UpdateProgressEvent(progress).emit(app) {
+                log::warn!("update: progress could not be sent: {error}");
             }
-        },
-    )?;
-    verify::verify_installer(&bytes, manifest)?;
-    let temp = path.with_extension("download");
-    let local = |error: std::io::Error| UpdateError::Local {
-        message: format!("{} could not be written: {error}", path.display()),
+        }
     };
-    std::fs::write(&temp, &bytes).map_err(local)?;
-    std::fs::rename(&temp, &path).map_err(local)?;
+    write_installer(&path, manifest, &mut progress, &mut |on_chunk| {
+        net::download(
+            &manifest.url,
+            "application/octet-stream",
+            MAX_INSTALLER_BYTES,
+            deadline,
+            on_chunk,
+        )
+    })?;
     Ok(path)
 }
 
@@ -471,12 +525,7 @@ pub fn install(app: &AppHandle, build_id: i64) -> Result<(), UpdateError> {
         })
         .ok_or(UpdateError::Working)?;
     // Restart only uses the already staged build. A broken cache needs a new check.
-    if let Err(error) = std::fs::read(&installer)
-        .map_err(|e| UpdateError::Local {
-            message: e.to_string(),
-        })
-        .and_then(|bytes| verify::verify_installer(&bytes, &manifest))
-    {
+    if let Err(error) = verify::verify_file(&installer, &manifest) {
         updates.lock().staged = None;
         set_status(
             app,
@@ -692,5 +741,90 @@ mod tests {
             version_badge("9.9.9"),
             format!("v{current} \u{2192} v9.9.9")
         );
+    }
+
+    const TEST_BYTES: &[u8] = b"ossi-optimizer fake installer bytes for test";
+    const TEST_SHA256: &str = "2f5cdc31fe02bce0c33ebdc75dc040108d0b8aa86a1d26cc74c2cd28c64393fe";
+    const TEST_BUILD: i64 = 9_999_999_999;
+    const TEST_SIG: &str =
+        "3eJF+DBXWO5XeQ34h6mtfv/5gTX6AlG/wksXku1AEWs7KakmMZAA38ykFViDidealTup4apFgF8fJ/1KLQWxBw==";
+
+    fn test_manifest() -> ReleaseManifest {
+        ReleaseManifest {
+            version: "0.1.0".into(),
+            build_id: TEST_BUILD,
+            url: "https://github.com/Oscar0912351/optimizer/releases/download/x/setup.exe".into(),
+            sha256: TEST_SHA256.into(),
+            signature: TEST_SIG.into(),
+            size: TEST_BYTES.len() as u64,
+            releases: Vec::new(),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ossi-update-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_installer_streams_and_verifies_through_the_download_file() {
+        let dir = scratch("stream");
+        let path = installer_path(&dir, TEST_BUILD);
+        let manifest = test_manifest();
+        let mut seen = Vec::new();
+        let mut progress = |downloaded: u64, announced: Option<u64>| {
+            assert_eq!(announced, Some(TEST_BYTES.len() as u64));
+            seen.push(downloaded);
+        };
+        let mut fetch = |on_chunk: ChunkSink<'_>| {
+            let mut read = 0u64;
+            for chunk in TEST_BYTES.chunks(5) {
+                read += chunk.len() as u64;
+                on_chunk(chunk, read, Some(TEST_BYTES.len() as u64))
+                    .map_err(|message| UpdateError::Local { message })?;
+            }
+            Ok(())
+        };
+        write_installer(&path, &manifest, &mut progress, &mut fetch).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), TEST_BYTES);
+        assert!(!path.with_extension("download").exists());
+        assert_eq!(seen.last().copied(), Some(TEST_BYTES.len() as u64));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_or_failed_download_leaves_no_temp_or_installer() {
+        let dir = scratch("bad");
+        let path = installer_path(&dir, TEST_BUILD);
+        let manifest = test_manifest();
+        let mut progress = |_: u64, _: Option<u64>| {};
+        let mut bad_bytes = |on_chunk: ChunkSink<'_>| {
+            let mut bytes = TEST_BYTES.to_vec();
+            bytes[0] ^= 0xff;
+            on_chunk(&bytes, bytes.len() as u64, Some(bytes.len() as u64))
+                .map_err(|message| UpdateError::Local { message })?;
+            Ok(())
+        };
+        assert!(matches!(
+            write_installer(&path, &manifest, &mut progress, &mut bad_bytes),
+            Err(UpdateError::Integrity)
+        ));
+        assert!(!path.exists());
+        assert!(!path.with_extension("download").exists());
+
+        let mut dropped = |_: ChunkSink<'_>| {
+            Err(UpdateError::Network {
+                message: "the connection dropped".into(),
+            })
+        };
+        assert!(matches!(
+            write_installer(&path, &manifest, &mut progress, &mut dropped),
+            Err(UpdateError::Network { .. })
+        ));
+        assert!(!path.exists());
+        assert!(!path.with_extension("download").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

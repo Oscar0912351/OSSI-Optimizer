@@ -455,11 +455,10 @@ fn a_place_that_cannot_be_read_is_not_marked_reverted_or_released() {
         );
         assert_eq!(done.run.state, RunState::PendingReboot);
         assert!(done.run.undo.is_empty());
-        assert_eq!(
+        assert!(
             crate::apply::owned(&temp.store.runs().unwrap(), &catalog)
                 .get(&run.id)
                 .is_some_and(|owned| owned.undoable.contains(&"test.r".to_owned())),
-            true,
             "unreadable={unreadable}"
         );
         assert_eq!(
@@ -482,6 +481,34 @@ fn a_place_that_cannot_be_read_is_not_marked_reverted_or_released() {
         assert_eq!(status(&done.run, "test.r"), ItemStatus::Applied);
         assert_eq!(done.run.state, RunState::Completed);
     }
+}
+
+#[test]
+fn an_unreadable_restart_log_keeps_the_run_waiting() {
+    let temp = temp_store();
+    let catalog = catalog();
+    let mut fake = Fake::default();
+    let run = all_in(&temp, &catalog, &mut fake);
+    let mut machine = FakeMachine::restarted();
+    let reason = UnknownReason::Failed("the event log cannot be read".into());
+    machine.started = Err(reason.clone());
+    let done = confirm(
+        &temp.store,
+        &catalog,
+        &mut fake,
+        &mut machine,
+        &profile(),
+        &run.id,
+    )
+    .unwrap();
+    assert_eq!(done.restart, Restart::Unknown { reason });
+    assert_eq!(status(&done.run, "test.r"), ItemStatus::PendingReboot);
+    assert_eq!(done.run.state, RunState::PendingReboot);
+    assert_eq!(done.run.confirmed_at, None);
+    assert_eq!(
+        waiting(&temp.store).unwrap().map(|r| r.id),
+        Some(run.id.clone())
+    );
 }
 
 #[test]

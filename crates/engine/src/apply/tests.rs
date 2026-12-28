@@ -77,6 +77,10 @@ pub(crate) struct Fake {
     pub(crate) missing: BTreeSet<String>,
     /// Taking the snapshot of this value fails.
     pub(crate) fail_snapshot: BTreeSet<String>,
+    /// Taking a snapshot after restoring this value says the place is gone.
+    pub(crate) missing_snapshot: BTreeSet<String>,
+    /// After any write, these values change as if something else wrote them.
+    pub(crate) drift_on_write: BTreeMap<String, OpValue>,
     pub(crate) writes: Vec<String>,
 }
 
@@ -165,6 +169,9 @@ impl OpSystem for Fake {
                 "the snapshot could not be read",
             ));
         }
+        if self.missing_snapshot.contains(&key) {
+            return Err(OpFailure::new(FailReason::NotFound, 2, "the place is gone"));
+        }
         Ok((self.value(&key), Vec::new()))
     }
 
@@ -179,6 +186,9 @@ impl OpSystem for Fake {
         self.writes.push(key.clone());
         if !self.written_back.contains(&key) {
             self.values.insert(key, op.desired());
+        }
+        for (key, value) in &self.drift_on_write {
+            self.values.insert(key.clone(), value.clone());
         }
         Ok(())
     }
@@ -611,6 +621,41 @@ fn cleanup_runs_before_the_next_apply() {
     let next = run_plan(&temp, &catalog, &mut fake, PlanKind::Optimized, &[]).unwrap();
     assert_eq!(stored(&temp, &id).state, RunState::Interrupted);
     assert_eq!(status(&next, "test.b"), ItemStatus::Applied);
+}
+
+#[test]
+fn undoing_a_place_that_is_gone_is_already_restored_when_there_was_nothing_before() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let mut fake = Fake::default();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    fake.missing.insert("X".into());
+    let report = undo(&temp.store, &catalog, &mut fake, &run.id, None, false).unwrap();
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].status, UndoStatus::Restored);
+    assert!(report.items[0].error.is_none());
+    let saved = stored(&temp, &run.id);
+    assert_eq!(saved.undo[0].status, UndoStatus::Restored);
+    assert_eq!(saved.undo[0].released, [0]);
+    assert!(owned(&temp.store.runs().unwrap(), &catalog).is_empty());
+}
+
+#[test]
+fn undoing_a_place_that_is_gone_after_someone_else_held_it_releases_it() {
+    let temp = temp_store();
+    let catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let mut fake = Fake::default();
+    fake.values.insert("X".into(), OpValue::Dword(0));
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    fake.missing.insert("X".into());
+    let report = undo(&temp.store, &catalog, &mut fake, &run.id, None, false).unwrap();
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].status, UndoStatus::ChangedByOthers);
+    assert!(report.items[0].error.is_none());
+    let saved = stored(&temp, &run.id);
+    assert_eq!(saved.undo[0].status, UndoStatus::ChangedByOthers);
+    assert_eq!(saved.undo[0].released, [0]);
+    assert!(owned(&temp.store.runs().unwrap(), &catalog).is_empty());
 }
 
 #[test]
@@ -1283,7 +1328,7 @@ fn recovering_a_written_reboot_tweak_leaves_the_run_waiting_for_restart() {
     fake.die_on_read_after = None;
 
     let closed = recover(&temp.store, &catalog, &mut fake, &mut Points::default()).unwrap();
-    assert_eq!(closed, [id.clone()]);
+    assert_eq!(closed, vec![id.clone()]);
     let saved = stored(&temp, &id);
     assert_eq!(saved.items[0].status, ItemStatus::PendingReboot);
     assert_eq!(saved.state, RunState::PendingReboot);
@@ -1322,7 +1367,7 @@ fn recovering_a_written_sign_out_tweak_leaves_the_run_waiting() {
     fake.die_on_read_after = None;
 
     let closed = recover(&temp.store, &catalog, &mut fake, &mut Points::default()).unwrap();
-    assert_eq!(closed, [id.clone()]);
+    assert_eq!(closed, vec![id.clone()]);
     let saved = stored(&temp, &id);
     assert_eq!(saved.items[0].status, ItemStatus::PendingSignOut);
     assert_eq!(saved.state, RunState::PendingReboot);
@@ -1330,6 +1375,52 @@ fn recovering_a_written_sign_out_tweak_leaves_the_run_waiting() {
         crate::reboot::waiting(&temp.store).unwrap().map(|r| r.id),
         Some(id)
     );
+}
+
+#[test]
+fn rollback_treats_a_gone_place_by_what_was_there_before() {
+    let catalog = single_tweak_catalog("test.x", "", &reg("X"));
+    let Some(tweak) = catalog.get("test.x") else {
+        panic!("test.x is in the test catalogue");
+    };
+    for (before, want_changed) in [(OpValue::Absent, false), (OpValue::Dword(0), true)] {
+        let mut fake = Fake::default();
+        fake.values.insert("X".into(), OpValue::Dword(1));
+        fake.missing_snapshot.insert("X".into());
+        let snap = OpSnapshot {
+            op: 0,
+            kind: tweak.ops[0].kind().to_owned(),
+            target: Fake::target(&tweak.ops[0]),
+            before,
+            written: OpValue::Dword(1),
+            created: Vec::new(),
+        };
+        let want = if want_changed {
+            Rollback::ChangedByOthers
+        } else {
+            Rollback::Restored
+        };
+        assert_eq!(rollback(&mut fake, tweak, &[snap]), Ok(want));
+    }
+}
+
+#[test]
+fn verifying_a_multi_op_tweak_checks_operations_that_were_already_set() {
+    let temp = temp_store();
+    let mut fake = Fake::default();
+    fake.values.insert("X".into(), OpValue::Dword(1));
+    fake.drift_on_write.insert("X".into(), OpValue::Dword(0));
+    let text = tweak("test.multi", "allin", "", &[&reg("X"), &reg("Z")]);
+    let catalog = Catalog::parse(&[("gaming", &text)]).unwrap();
+    let run = run_plan(&temp, &catalog, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(status(&run, "test.multi"), ItemStatus::Failed);
+    let error = run.items[0].error.as_ref().unwrap();
+    assert_eq!(
+        (error.op, error.phase, error.reason),
+        (0, OpPhase::Verify, FailReason::WrittenBack)
+    );
+    assert_eq!(fake.value("Z"), OpValue::Absent);
+    assert_eq!(fake.value("X"), OpValue::Dword(0));
 }
 
 #[test]

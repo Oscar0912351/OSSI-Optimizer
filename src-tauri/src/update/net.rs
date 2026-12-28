@@ -2,8 +2,10 @@
 //! newest release. Redirects are followed by hand, at most five, and every
 //! address must be https on `github.com` or GitHub's file servers.
 
+use std::time::Instant;
+
 use super::UpdateError;
-use crate::http;
+use crate::http::{self, ChunkSink, StreamError};
 
 pub const MANIFEST_URL: &str =
     "https://github.com/Oscar0912351/optimizer/releases/latest/download/latest.json";
@@ -40,12 +42,31 @@ pub fn target(url: &str) -> Option<(String, String)> {
         .then_some((host, path))
 }
 
-/// Fetches `url`, following redirects to allowed addresses only. `progress`
-/// hears the bytes read so far and the size the server announced.
+/// Resolves a redirect answer to the next allowed host and path.
+fn redirect(
+    refused: &impl Fn(&str) -> UpdateError,
+    host: &str,
+    location: Option<String>,
+) -> Result<(String, String), UpdateError> {
+    let location = location.ok_or_else(|| UpdateError::Network {
+        message: format!("{host} redirected without an address"),
+    })?;
+    let next = if location.starts_with('/') {
+        format!("https://{host}{location}")
+    } else {
+        location
+    };
+    target(&next).ok_or_else(|| refused(&next))
+}
+
+/// Fetches `url` into memory, following redirects to allowed addresses only.
+/// `progress` hears the bytes read so far and the size the server announced.
+/// The whole request, including every redirect, ends at `deadline`.
 pub fn fetch(
     url: &str,
     accept: &str,
     limit: usize,
+    deadline: Instant,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, UpdateError> {
     let refused = |address: &str| UpdateError::Manifest {
@@ -53,22 +74,66 @@ pub fn fetch(
     };
     let (mut host, mut path) = target(url).ok_or_else(|| refused(url))?;
     for _ in 0..=MAX_REDIRECTS {
-        let response = http::download(&host, &path, accept, limit, progress)
-            .map_err(|message| UpdateError::Network { message })?;
+        let mut body = Vec::new();
+        let response = http::download_stream(
+            &host,
+            &path,
+            accept,
+            limit as u64,
+            deadline,
+            &mut |chunk, read, total| {
+                body.extend_from_slice(chunk);
+                progress(read, total);
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            StreamError::Http(message) => UpdateError::Network { message },
+            StreamError::Sink(message) => UpdateError::Local { message },
+        })?;
         match response.status {
-            200 => return Ok(response.body),
+            200 => return Ok(body),
             301 | 302 | 303 | 307 | 308 => {
-                let location = response.location.ok_or_else(|| UpdateError::Network {
-                    message: format!("{host} redirected without an address"),
-                })?;
-                let next = if location.starts_with('/') {
-                    format!("https://{host}{location}")
-                } else {
-                    location
-                };
-                (host, path) = target(&next).ok_or_else(|| refused(&next))?;
+                (host, path) = redirect(&refused, &host, response.location)?;
             }
             404 if url == MANIFEST_URL => return Err(UpdateError::NoRelease),
+            status => {
+                return Err(UpdateError::Network {
+                    message: format!("{host} answered {status}"),
+                })
+            }
+        }
+    }
+    Err(UpdateError::Network {
+        message: "too many redirects".into(),
+    })
+}
+
+/// Fetches `url` straight into `on_chunk`, following redirects to allowed
+/// addresses only. The whole download ends at `deadline`. Nothing is kept in
+/// memory here.
+pub fn download(
+    url: &str,
+    accept: &str,
+    limit: u64,
+    deadline: Instant,
+    on_chunk: ChunkSink<'_>,
+) -> Result<(), UpdateError> {
+    let refused = |address: &str| UpdateError::Manifest {
+        message: format!("{address} is not an address updates may come from"),
+    };
+    let (mut host, mut path) = target(url).ok_or_else(|| refused(url))?;
+    for _ in 0..=MAX_REDIRECTS {
+        let response = http::download_stream(&host, &path, accept, limit, deadline, on_chunk)
+            .map_err(|error| match error {
+                StreamError::Http(message) => UpdateError::Network { message },
+                StreamError::Sink(message) => UpdateError::Local { message },
+            })?;
+        match response.status {
+            200 => return Ok(()),
+            301 | 302 | 303 | 307 | 308 => {
+                (host, path) = redirect(&refused, &host, response.location)?;
+            }
             status => {
                 return Err(UpdateError::Network {
                     message: format!("{host} answered {status}"),
@@ -131,7 +196,14 @@ mod tests {
     #[test]
     #[ignore = "network"]
     fn reaches_the_manifest() {
-        match fetch(MANIFEST_URL, "application/json", 1 << 20, &mut |_, _| {}) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        match fetch(
+            MANIFEST_URL,
+            "application/json",
+            1 << 20,
+            deadline,
+            &mut |_, _| {},
+        ) {
             Ok(body) => assert!(!body.is_empty()),
             Err(UpdateError::NoRelease) => {}
             Err(error) => panic!("{error}"),

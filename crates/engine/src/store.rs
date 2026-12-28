@@ -2,8 +2,7 @@
 //! lock under `%ProgramData%\OSSI Optimizer`. Every file is written
 //! atomically: a temporary file, flushed, then renamed over the old one.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
@@ -315,6 +314,32 @@ impl Store {
         }
         records.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(records)
+    }
+
+    /// The ids of the stored cleanups; only the file names are needed to
+    /// pick a new unique id.
+    pub(crate) fn cleanup_ids(&self) -> Result<BTreeSet<String>, StoreError> {
+        let dir = self.cleanups_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(BTreeSet::new())
+            }
+            Err(error) => return Err(io(&dir, "read", error)),
+        };
+        let mut ids = BTreeSet::new();
+        for entry in entries {
+            let path = entry.map_err(|e| io(&dir, "read", e))?.path();
+            if let Some(id) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|id| valid_run_id(id))
+            {
+                ids.insert(id.to_owned());
+            }
+        }
+        Ok(ids)
     }
 
     pub fn save_cleanup(&self, record: &CleanupRecord) -> Result<(), StoreError> {

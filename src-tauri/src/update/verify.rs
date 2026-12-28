@@ -3,7 +3,11 @@
 //! Oscar's machine (`scripts/generate-update-key.mjs`). The key is never on
 //! GitHub, so whoever controls the release can still not sign a file.
 
+use std::io::Read;
+use std::path::Path;
+
 use ed25519_dalek::{Signature, VerifyingKey};
+use sha2::{Digest, Sha256};
 
 use super::{ReleaseManifest, UpdateError};
 use crate::account::crypto;
@@ -44,14 +48,19 @@ fn verify_with(key_hex: &str, message: &[u8], signature_b64: &str) -> bool {
     key.verify_strict(message, &signature).is_ok()
 }
 
+#[cfg(test)]
 pub fn sha256_hex(bytes: &[u8]) -> Result<String, UpdateError> {
     let digest = crypto::sha256(bytes).map_err(|message| UpdateError::Local { message })?;
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(digest_hex(&digest))
 }
 
-/// Both must hold: the hash (transport) and the signature (genuine).
-pub fn verify_installer(bytes: &[u8], manifest: &ReleaseManifest) -> Result<(), UpdateError> {
-    let digest = sha256_hex(bytes)?;
+pub fn digest_hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Both must hold for a digest already computed while the bytes arrived:
+/// the hash (transport) and the signature (genuine).
+pub fn verify_digest(digest: &str, manifest: &ReleaseManifest) -> Result<(), UpdateError> {
     if !digest.eq_ignore_ascii_case(manifest.sha256.trim()) {
         log::warn!(
             "update: SHA-256 mismatch for build {}: expected {}, got {digest}",
@@ -60,7 +69,7 @@ pub fn verify_installer(bytes: &[u8], manifest: &ReleaseManifest) -> Result<(), 
         );
         return Err(UpdateError::Integrity);
     }
-    let message = signed_message(manifest.build_id, &digest);
+    let message = signed_message(manifest.build_id, digest);
     if !verify_with(UPDATE_PUBLIC_KEY_HEX, &message, &manifest.signature) {
         log::warn!(
             "update: the signature of build {} does not verify",
@@ -69,6 +78,31 @@ pub fn verify_installer(bytes: &[u8], manifest: &ReleaseManifest) -> Result<(), 
         return Err(UpdateError::NotGenuine);
     }
     Ok(())
+}
+
+/// Both must hold: the hash (transport) and the signature (genuine).
+#[cfg(test)]
+pub fn verify_installer(bytes: &[u8], manifest: &ReleaseManifest) -> Result<(), UpdateError> {
+    verify_digest(&sha256_hex(bytes)?, manifest)
+}
+
+/// Verifies a file without reading it into memory at once.
+pub fn verify_file(path: &Path, manifest: &ReleaseManifest) -> Result<(), UpdateError> {
+    let local = |error: std::io::Error| UpdateError::Local {
+        message: format!("{} could not be read: {error}", path.display()),
+    };
+    let mut file = std::fs::File::open(path).map_err(local)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(local)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    verify_digest(&digest_hex(digest.as_slice()), manifest)
 }
 
 #[cfg(test)]
@@ -142,6 +176,31 @@ mod tests {
     #[test]
     fn a_genuine_installer_passes() {
         assert!(verify_installer(REAL_BYTES, &real_manifest()).is_ok());
+    }
+
+    #[test]
+    fn a_file_is_verified_in_chunks_and_incremental_hash_matches_one_shot() {
+        let mut hasher = Sha256::new();
+        for chunk in REAL_BYTES.chunks(3) {
+            hasher.update(chunk);
+        }
+        let digest = hasher.finalize();
+        assert_eq!(digest_hex(digest.as_slice()), REAL_SHA256);
+
+        let dir = std::env::temp_dir().join(format!("ossi-verify-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("installer.exe");
+        std::fs::write(&path, REAL_BYTES).unwrap();
+        assert!(verify_file(&path, &real_manifest()).is_ok());
+        let mut bytes = REAL_BYTES.to_vec();
+        bytes[0] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            verify_file(&path, &real_manifest()),
+            Err(UpdateError::Integrity)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -11,7 +11,7 @@ mod categories;
 mod handlers;
 mod own;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use crate::measure::Cancel;
 use crate::profile::storage;
 use crate::profile::user::interactive_user;
 use crate::profile::{Media, UnknownReason};
-use crate::run::new_run_id;
+use crate::run::new_run_id_not_in;
 use crate::store::{Store, StoreError};
 use crate::sys::{process, shell, token};
 
@@ -353,8 +353,8 @@ fn measure_jobs(
     let total = expected.len();
     let mut parts: Vec<Vec<Result<u64, UnknownReason>>> = vec![Vec::new(); total];
     let mut answered = vec![0usize; total];
-    for index in 0..total {
-        if expected[index] == 0 {
+    for (index, &count) in expected.iter().enumerate() {
+        if count == 0 {
             on_group(index, Vec::new(), true);
         }
     }
@@ -911,8 +911,9 @@ pub fn run(
         progress(step(Some(result.outcome.clone())));
         items.push(result);
     }
+    let taken: BTreeSet<String> = store.cleanup_ids()?;
     let record = CleanupRecord {
-        id: new_run_id(started_at),
+        id: new_run_id_not_in(started_at, &taken),
         schema: CLEANUP_SCHEMA,
         free_after: free_bytes(&drive),
         drive,
@@ -962,8 +963,9 @@ pub fn optimize(store: &Store) -> Result<CleanupRecord, CleanupError> {
     if let CleanupOutcome::Failed { message } = &outcome {
         log::warn!("cleanup: optimizing {drive} failed: {message}");
     }
+    let taken: BTreeSet<String> = store.cleanup_ids()?;
     let record = CleanupRecord {
-        id: new_run_id(started_at),
+        id: new_run_id_not_in(started_at, &taken),
         schema: CLEANUP_SCHEMA,
         free_after: free_bytes(&drive),
         drive,
@@ -1092,6 +1094,7 @@ mod tests {
     fn sources_that_do_not_answer_before_the_limit_are_cancelled() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        type Group = (usize, Vec<Result<u64, UnknownReason>>, bool);
 
         let cancel_seen = Arc::new(AtomicBool::new(false));
         let flag = cancel_seen.clone();
@@ -1110,7 +1113,7 @@ mod tests {
             (0, Box::new(|_, _| Some(Ok(10)))),
             (1, Box::new(|_, _| Some(Ok(20)))),
         ];
-        let mut groups: Vec<(usize, Vec<Result<u64, UnknownReason>>, bool)> = Vec::new();
+        let mut groups: Vec<Group> = Vec::new();
         let started = Instant::now();
         measure_jobs(
             &expected,

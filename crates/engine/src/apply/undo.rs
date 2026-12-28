@@ -9,9 +9,9 @@ use time::OffsetDateTime;
 
 use super::{
     checked, log_error, ownership, recover_locked, rollback, ApplyError, Context, OpFailure,
-    OpSystem, Owner, RestorePoints,
+    OpSystem, Owner, RestorePoints, Rollback,
 };
-use crate::catalog::{Catalog, OpRead, Reboot};
+use crate::catalog::{Catalog, OpRead, OpValue, Reboot};
 use crate::run::{FailReason, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus};
 use crate::store::Store;
 
@@ -96,6 +96,7 @@ fn undo_item(
 
     let mut reads: BTreeMap<usize, Vec<OpRead>> = BTreeMap::new();
     let mut drifted = false;
+    let mut to_restore = Vec::new();
     for snap in ops {
         let op = &tweak.ops[snap.op];
         if let Entry::Vacant(slot) = reads.entry(snap.op) {
@@ -116,12 +117,24 @@ fn undo_item(
             .get(&snap.op)
             .and_then(|r| r.iter().find(|read| read.target.place_key() == key))
         {
-            Some(read) => drifted |= read.current != snap.written,
+            Some(read) => {
+                drifted |= read.current != snap.written;
+                to_restore.push(snap.clone());
+            }
+            None if snap.before == OpValue::Absent => {
+                log::info!(
+                    "undo: {} operation {} is already gone; nothing was there before",
+                    item.tweak,
+                    snap.op
+                );
+            }
             None => {
-                return failed(
-                    OpFailure::new(FailReason::NotFound, 0, "the place no longer exists")
-                        .at(snap.op, OpPhase::Restore),
-                )
+                log::info!(
+                    "undo: {} operation {} is gone; the original value cannot be restored",
+                    item.tweak,
+                    snap.op
+                );
+                return record(UndoStatus::ChangedByOthers, owned.to_vec(), None);
             }
         }
     }
@@ -132,8 +145,8 @@ fn undo_item(
         );
         return record(UndoStatus::Drifted, Vec::new(), None);
     }
-    match rollback(sys, tweak, ops) {
-        Ok(()) => record(
+    match rollback(sys, tweak, &to_restore) {
+        Ok(Rollback::Restored) => record(
             if tweak.reboot == Reboot::None {
                 UndoStatus::Restored
             } else {
@@ -142,6 +155,7 @@ fn undo_item(
             owned.to_vec(),
             None,
         ),
+        Ok(Rollback::ChangedByOthers) => record(UndoStatus::ChangedByOthers, owned.to_vec(), None),
         Err(error) => failed(error),
     }
 }

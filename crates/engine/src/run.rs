@@ -2,6 +2,9 @@
 //! changed. Runs are the only record of ownership (05 §5.2) and are never
 //! deleted automatically (01 §4).
 
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -401,5 +404,66 @@ pub fn valid_run_id(id: &str) -> bool {
 }
 
 pub(crate) fn new_run_id(now: OffsetDateTime) -> String {
-    format!("{:016x}", now.unix_timestamp_nanos().max(0) as u64)
+    format!("{:016x}", next_id_value(now))
+}
+
+/// A sortable 16-hex id based on the start time, never behind the previous
+/// id in this process, so two runs in the same nanosecond or a clock set
+/// back still get increasing ids.
+fn next_id_value(now: OffsetDateTime) -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let time = u64::try_from(now.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = if last >= time {
+            last.saturating_add(1).max(time)
+        } else {
+            time
+        };
+        if next == last {
+            return next;
+        }
+        match LAST.compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => last = actual,
+        }
+    }
+}
+
+pub(crate) fn new_run_id_not_in(now: OffsetDateTime, taken: &BTreeSet<String>) -> String {
+    loop {
+        let id = new_run_id(now);
+        if !taken.contains(&id) {
+            return id;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use time::Duration;
+
+    #[test]
+    fn run_ids_stay_increasing_within_one_nanosecond_and_when_the_clock_goes_back() {
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_700_000_000);
+        let first = new_run_id(now);
+        let second = new_run_id(now);
+        assert!(valid_run_id(&first));
+        assert!(valid_run_id(&second));
+        assert!(first < second, "{first} should be before {second}");
+        let earlier = new_run_id(now - Duration::hours(1));
+        assert!(earlier > second, "{earlier} should not go backwards");
+    }
+
+    #[test]
+    fn a_new_id_skips_ids_that_are_already_taken() {
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_700_000_000);
+        let first = new_run_id_not_in(now, &BTreeSet::new());
+        let taken: BTreeSet<String> = [first.clone()].into_iter().collect();
+        let second = new_run_id_not_in(now, &taken);
+        assert!(first < second);
+        assert!(!taken.contains(&second));
+    }
 }

@@ -577,12 +577,15 @@ export const useFlow = create<Flow>((set, get) => {
         const status = await commands.updateCheck();
         get().onUpdateStatus(status);
       } catch (error) {
-        console.error("update check failed", asCommandError(error));
+        const commandError = asCommandError(error);
+        console.error("update check failed", commandError);
         // The engine already moved the status to failed; refresh it.
         try {
           const status = await commands.updateStatus();
           get().onUpdateStatus(status);
-          if (!status.error) set({ updateIssue: en.update.failedBody });
+          if (!status.error) {
+            set({ updateIssue: commandError.kind === "task_running" ? en.errors.taskRunning : en.update.failedBody });
+          }
         } catch {
           set({ updateIssue: en.update.failedBody });
         }

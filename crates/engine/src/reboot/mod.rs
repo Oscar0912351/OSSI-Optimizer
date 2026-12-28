@@ -200,10 +200,10 @@ pub fn confirm(
     let restart = match (kernel_restarted, machine.started_since(finished)) {
         (true, Ok(true)) => Restart::Done,
         (true, Err(reason)) => {
-            log::info!(
-                "confirm: the event log cannot be read ({reason}); the kernel has restarted"
+            log::warn!(
+                "confirm: the event log cannot be read ({reason}); the restart is not confirmed"
             );
-            Restart::Done
+            Restart::Unknown { reason }
         }
         (true, Ok(false)) => {
             log::warn!("confirm: the kernel seems to have restarted, but Windows logged no start; the clock was probably changed");
