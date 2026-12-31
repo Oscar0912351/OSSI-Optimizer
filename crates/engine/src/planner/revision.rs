@@ -17,6 +17,7 @@ pub(crate) fn compute(scan_id: &str, catalog_version: u32, plan: &Plan) -> Strin
     hasher.u8(match plan.kind {
         PlanKind::Optimized => 1,
         PlanKind::AllIn => 2,
+        PlanKind::Extreme => 3,
     });
 
     let selected_items: Vec<_> = plan.items.iter().filter(|i| i.selected).collect();
@@ -54,6 +55,7 @@ fn cost_tag(cost: Cost) -> u8 {
         Cost::Security => 3,
         Cost::Stability => 4,
         Cost::Irreversible => 5,
+        Cost::Latency => 6,
     }
 }
 
@@ -110,6 +112,10 @@ fn hash_value(hasher: &mut Sha256, value: &OpValue) {
         OpValue::Bool(b) => {
             hasher.u8(10);
             hasher.u8(u8::from(*b));
+        }
+        OpValue::Megahertz(mhz) => {
+            hasher.u8(12);
+            hasher.str(&mhz.to_string());
         }
         OpValue::Package(s) => {
             hasher.u8(11);

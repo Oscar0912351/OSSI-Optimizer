@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
+use crate::catalog::Lifecycle;
 use crate::profile::{ProbeResult, UnknownReason};
 use crate::run::{RestoreOutcome, RunState};
 use crate::state::tweak_states;
@@ -88,6 +89,7 @@ fn key_of(target: &Target) -> String {
     match target {
         Target::Registry { name, .. } => name.clone(),
         Target::AppPackage { family } => family.clone(),
+        Target::GpuClock { domain, .. } => format!("{domain:?}"),
         other => panic!("not in the fake: {other:?}"),
     }
 }
@@ -117,6 +119,11 @@ impl Fake {
             },
             Operation::AppPackage { family, .. } => Target::AppPackage {
                 family: family.clone(),
+            },
+            Operation::GpuClock { domain, .. } => Target::GpuClock {
+                uuid: "GPU-1".into(),
+                name: crate::profile::Probe::Known("Test".into()),
+                domain: *domain,
             },
             other => panic!("not in the fake: {other:?}"),
         }
@@ -963,6 +970,7 @@ fn the_after_measurement_needs_a_before_and_a_finished_run() {
         status: UndoStatus::Restored,
         released: vec![0],
         error: None,
+        after_crash: false,
     });
     assert_eq!(
         after(&run),
@@ -1170,6 +1178,7 @@ fn seed_synthetic_runs(store: &Store, catalog: &Catalog, count: usize) -> String
                 status: UndoStatus::Restored,
                 released: vec![0],
                 error: None,
+                after_crash: false,
             }]
         } else {
             Vec::new()
@@ -1200,6 +1209,54 @@ fn seed_synthetic_runs(store: &Store, catalog: &Catalog, count: usize) -> String
         last_id = id;
     }
     last_id
+}
+
+/// Mild first, then Hard on top: undo always ends at stock, also when a
+/// restart has dropped the offset already.
+#[test]
+fn an_overclock_is_undone_to_stock() {
+    let clock = |mhz| format!("type = \"gpu_clock\"\ndomain = \"core\"\noffset_mhz = {mhz}");
+    let text = [
+        tweak("gaming.mild", "extreme", "", &[&clock(100)]),
+        tweak(
+            "gaming.hard",
+            "extreme",
+            "optional = true\nreplaces = [\"gaming.mild\"]",
+            &[&clock(175)],
+        ),
+    ]
+    .join("\n");
+    let catalog = Catalog::parse(&[("gaming", &text)]).unwrap();
+    let stock = OpValue::Megahertz(0);
+    for restarted in [false, true] {
+        let temp = temp_store();
+        let mut fake = Fake::default();
+        fake.values.insert("Core".into(), stock.clone());
+        run_plan(&temp, &catalog, &mut fake, PlanKind::Extreme, &[]).unwrap();
+        assert_eq!(fake.value("Core"), OpValue::Megahertz(100));
+
+        set_excluded(&temp.store, &catalog, &["gaming.hard".into()], false).unwrap();
+        let run = run_plan(&temp, &catalog, &mut fake, PlanKind::Extreme, &[]).unwrap();
+        assert_eq!(status(&run, "gaming.hard"), ItemStatus::Applied);
+        assert_eq!(fake.value("Core"), OpValue::Megahertz(175));
+
+        if restarted {
+            fake.values.insert("Core".into(), stock.clone());
+        }
+        let only = ["gaming.hard".to_owned()];
+        let undone = undo(
+            &temp.store,
+            &catalog,
+            &mut fake,
+            &run.id,
+            Some(&only),
+            false,
+        )
+        .unwrap();
+        assert_eq!(undone.items[0].status, UndoStatus::Restored);
+        assert_eq!(fake.value("Core"), stock);
+        assert!(temp.store.preferences().unwrap().included.is_empty());
+    }
 }
 
 #[test]
@@ -1620,5 +1677,81 @@ fn benchmark_history_scale_10_100_1000() {
         println!(
             "runs={count:4} | store.runs med={d_med:6.2}ms p95={d_p95:6.2}ms | owned med={o_med:5.2}ms p95={o_p95:5.2}ms | overview med={ov_med:6.2}ms p95={ov_p95:6.2}ms | report med={r_med:6.2}ms p95={r_p95:6.2}ms"
         );
+    }
+}
+
+/// 05 §5.3: a run from before a tweak was retired can still be undone, and the
+/// retired tweak is never planned again.
+#[test]
+fn a_retired_tweak_can_be_undone_but_is_never_planned() {
+    let retired = [
+        "background.delivery-optimization.no-peering",
+        "background.diagnostic-data.required",
+        "security.cpu-mitigations.off",
+    ];
+    let names = [
+        "DODownloadMode",
+        "AllowTelemetry",
+        "FeatureSettingsOverride",
+        "FeatureSettingsOverrideMask",
+    ];
+    let temp = temp_store();
+    let embedded = Catalog::embedded().unwrap();
+    // The same three tweaks as they were while they could still be planned.
+    let before = Catalog {
+        version: embedded.version - 1,
+        tweaks: embedded
+            .tweaks
+            .iter()
+            .filter(|t| retired.contains(&t.id.as_str()))
+            .cloned()
+            .map(|mut t| {
+                t.lifecycle = Lifecycle::Active;
+                t
+            })
+            .collect(),
+    };
+    let mut fake = Fake::default();
+    fake.values
+        .insert("AllowTelemetry".into(), OpValue::Dword(3));
+    let run = run_plan(&temp, &before, &mut fake, PlanKind::AllIn, &[]).unwrap();
+    assert_eq!(run.items.len(), retired.len());
+    assert_eq!(fake.value("AllowTelemetry"), OpValue::Dword(1));
+
+    let all = owned(&temp.store.runs().unwrap(), &embedded);
+    assert_eq!(all[&run.id].undoable.len(), retired.len());
+    assert!(all[&run.id].irreversible.is_empty());
+
+    // One on its own: restored, and not put on the deselected list.
+    let only = [retired[0].to_owned()];
+    let report = undo(
+        &temp.store,
+        &embedded,
+        &mut fake,
+        &run.id,
+        Some(&only),
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.items[0].status, UndoStatus::Restored);
+    assert!(temp.store.preferences().unwrap().excluded.is_empty());
+
+    let report = undo_all(&temp.store, &embedded, &mut fake).unwrap();
+    assert_eq!(report.items.len(), 2);
+    assert_eq!(report.reboot, Reboot::Required);
+    assert_eq!(fake.value("AllowTelemetry"), OpValue::Dword(3));
+    for name in names.iter().filter(|n| **n != "AllowTelemetry") {
+        assert_eq!(fake.value(name), OpValue::Absent, "{name}");
+    }
+
+    // Even a state for them in a scan does not bring them into a plan.
+    let mut current = scan(&before, &mut fake);
+    current.catalog_version = embedded.version;
+    let plans = planner::build_plans(&current, &embedded, &temp.store.preferences().unwrap());
+    for plan in [&plans.optimized, &plans.all_in] {
+        for id in retired {
+            assert!(plan.items.iter().all(|i| i.tweak != id), "{id} planned");
+            assert!(plan.skipped.iter().all(|s| s.tweak != id), "{id} listed");
+        }
     }
 }

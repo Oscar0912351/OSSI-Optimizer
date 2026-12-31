@@ -39,6 +39,7 @@ import {
   type WhatsNew_Serialize,
   type Warning,
 } from "../shared/bindings";
+import { addsNothing, planOf } from "../screens/plans/planText";
 import { en, tweakTitle } from "../shared/i18n/en";
 
 /** Start-up states that are a screen of their own (07 §5.1). */
@@ -343,6 +344,14 @@ export const useFlow = create<Flow>((set, get) => {
     set({ screen: { name: "failed", os: osOf(get().screen), error: commandError }, overlay: null });
   };
 
+  /** The engine is busy with another task: nothing ran, so go back and say so. */
+  const backIfBusy = (error: unknown, back: Screen, tab: Flow["tab"] = get().tab): boolean => {
+    if (asCommandError(error).kind !== "task_running") return false;
+    set({ screen: back, tab, overlay: null });
+    get().pushFailure(en.errors.taskRunning);
+    return true;
+  };
+
   const fromStartup = (startup: Startup_Serialize): Screen => {
     switch (startup.state) {
       case "ready":
@@ -432,6 +441,7 @@ export const useFlow = create<Flow>((set, get) => {
         }
         return;
       }
+      if (backIfBusy(commandError, planScreen)) return;
       fail(commandError);
     }
   };
@@ -471,6 +481,7 @@ export const useFlow = create<Flow>((set, get) => {
       }
       await executeApply(planScreen, kind, revision, true);
     } catch (error) {
+      if (backIfBusy(error, planScreen)) return;
       const issue: MeasureIssue = isCancelled(error)
         ? { kind: "cancelled" }
         : { kind: "failed", error: asCommandError(error) };
@@ -504,10 +515,11 @@ export const useFlow = create<Flow>((set, get) => {
     const restored = single !== null && result.items.some((i) => i.tweak === single && i.status === "restored");
     if (restored && result.reboot === "none" && single) {
       set({ overlay: null });
-      get().pushToast(en.toast.restored(tweakTitle(single)), {
-        label: en.toast.keep,
-        run: () => void get().keepInPlans(single),
-      });
+      // A retired tweak is not deselected, so there is nothing to keep.
+      get().pushToast(
+        en.toast.restored(tweakTitle(single)),
+        get().catalog[single]?.retired ? undefined : { label: en.toast.keep, run: () => void get().keepInPlans(single) },
+      );
       return;
     }
     set({ overlay: { name: "undo_result", result, run, single } });
@@ -755,6 +767,11 @@ export const useFlow = create<Flow>((set, get) => {
         set({ screen, catalog: Object.fromEntries(info.map((t) => [t.id, t])), prefs, version: app.version, accountOpen: welcome });
         if (welcome) void get().setPrefs({ welcomed: true });
         if (quarantined > 0) get().pushFailure(en.toast.damagedRuns(quarantined));
+        const off = await commands.clocksTurnedOff().catch((error: unknown) => {
+          console.error("the overclock notice could not be read", asCommandError(error));
+          return [];
+        });
+        if (off.length > 0) get().pushFailure(en.toast.overclockOff);
         if (screen.name === "waiting") await get().checkWaiting();
       } catch (error) {
         fail(error);
@@ -762,7 +779,8 @@ export const useFlow = create<Flow>((set, get) => {
     },
 
     scanThisPc: async () => {
-      const os = osOf(get().screen);
+      const { screen: before, tab } = get();
+      const os = osOf(before);
       if (!os) return;
       set({ screen: { name: "scanning", os, progress: null }, tab: "optimize", accountOpen: false, overlay: null, toasts: [] });
       try {
@@ -771,6 +789,7 @@ export const useFlow = create<Flow>((set, get) => {
         const [plans, warnings] = await Promise.all([commands.buildPlans(), commands.planWarnings()]);
         set({ screen: { name: "plan_ready", os, scan, plans, warnings, view: get().prefs.first_plan, saving: false, stale: false, error: null } });
       } catch (error) {
+        if (backIfBusy(error, before, tab)) return;
         fail(error);
       }
     },
@@ -858,9 +877,9 @@ export const useFlow = create<Flow>((set, get) => {
     applyPlan: async (kind, expectedRevision) => {
       const screen = get().screen;
       if (screen.name !== "plan_ready" || screen.saving || screen.stale || get().excluded.saving) return;
-      const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
+      const plan = planOf(screen.plans, kind);
       if (plan.summary.changes === 0) return;
-      if (kind === "all_in" && screen.plans.all_in_adds_nothing) return;
+      if (addsNothing(screen.plans, kind)) return;
       if (expectedRevision !== undefined && plan.revision !== expectedRevision) return;
       if (get().prefs.measure) {
         await runBeforeMeasurement(screen, kind, plan.revision);

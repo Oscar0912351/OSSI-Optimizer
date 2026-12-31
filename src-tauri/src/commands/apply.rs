@@ -64,7 +64,11 @@ pub async fn apply(
                     log::warn!("apply: progress could not be sent: {error}");
                 }
             },
-        )?;
+        );
+        // Startup apps may have changed, also when the run stopped half way.
+        state.forget_autostart();
+        super::clocks::keep(&store, &state.catalog);
+        let run = run?;
         log::info!("apply: run {} is {:?}", run.id, run.state);
         let run = match before {
             Some(before) => match apply::record_measurement(&store, &run.id, before) {
@@ -144,7 +148,10 @@ fn undo_with(
     let scan = scan::scan(&state.catalog, |_| {}).map_err(|error| CommandError::Scan { error })?;
     let store = Store::system()?;
     let mut sys = SystemOps::new(&scan.profile);
-    let report = undo(&store, &state.catalog, &mut sys)?;
+    let report = undo(&store, &state.catalog, &mut sys);
+    state.forget_autostart();
+    super::clocks::keep(&store, &state.catalog);
+    let report = report?;
     reboot::tidy(&store, &mut reopener())?;
     state.set_scan(scan);
     Ok(report)

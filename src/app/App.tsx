@@ -188,7 +188,7 @@ function OverlayView() {
   if (!overlay) return null;
   switch (overlay.name) {
     case "confirm_all_in":
-      return screen.name === "plan_ready" ? <ConfirmAllIn plans={screen.plans} onClose={() => setOverlay(null)} /> : null;
+      return screen.name === "plan_ready" ? <ConfirmAllIn plans={screen.plans} kind={screen.view} onClose={() => setOverlay(null)} /> : null;
     case "confirm_cleanup":
       return <ConfirmCleanup onClose={() => setOverlay(null)} />;
     case "create_point":

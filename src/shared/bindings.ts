@@ -26,6 +26,8 @@ export const commands = {
 	 *  Only an id that exists as a run is returned.
 	 */
 	launchRun: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("launch_run", undefined, options),
+	/**  The tweaks a crash turned off since the user was last told, once. */
+	clocksTurnedOff: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("clocks_turned_off", undefined, options),
 	/**
 	 *  Scans this PC (read-only) with progress on `scan://progress`. The result
 	 *  is kept for plans and apply.
@@ -290,7 +292,7 @@ export type AppInfo = {
 	version: string,
 };
 
-export type ApplyError = { error: "not_elevated" } | { error: "store"; store: StoreError } | { error: "stale_scan"; scan: number; catalog: number } | { error: "pending_reboot"; run: string } | { error: "not_in_plan"; id: string } | { error: "invalid_exclusion"; id: string } | { error: "plan_changed"; expected: string; actual: string } | { error: "unknown_run"; id: string } | { error: "not_in_run"; run: string; id: string } | { error: "force_needs_one_tweak" } | { error: "not_waiting_for_restart"; run: string };
+export type ApplyError = { error: "not_elevated" } | { error: "store"; store: StoreError } | { error: "stale_scan"; scan: number; catalog: number } | { error: "pending_reboot"; run: string } | { error: "not_in_plan"; id: string } | { error: "invalid_exclusion"; id: string } | { error: "plan_changed"; expected: string; actual: string } | { error: "unknown_run"; id: string } | { error: "not_in_run"; run: string; id: string } | { error: "force_needs_one_tweak" } | { error: "not_waiting_for_restart"; run: string } | { error: "clocks"; message: string };
 
 /**
  *  Sent when a tweak starts (`Writing`) and when it ends (01 §6
@@ -702,6 +704,9 @@ export type CleanupScan_Serialize = {
 	read_at: string,
 };
 
+/**  Which clock of a graphics card an offset is for. */
+export type ClockDomain = "core" | "memory";
+
 /**  The window was asked to close while an apply runs (05 §7.4). */
 export type CloseRequestedEvent = null;
 
@@ -765,7 +770,9 @@ export type Confirmation_Serialize = {
 
 export type Conversion = "fully_decrypted" | "fully_encrypted" | "encrypting" | "decrypting" | "paused";
 
-export type Cost = "security" | "feature" | "power" | "stability" | "irreversible";
+export type Cost = "security" | "feature" | "power" | "stability" | 
+/**  Adds input lag. */
+"latency" | "irreversible";
 
 export type CpuInfo = {
 	vendor: CpuVendor,
@@ -1264,7 +1271,14 @@ export type NvidiaSetting =
  *  "Ultra Low Latency - CPL State": what NVIDIA's own control panel
  *  shows for Low Latency Mode (0 off, 1 on, 2 ultra).
  */
-"low_latency_panel_state";
+"low_latency_panel_state" | 
+/**
+ *  "Smooth Motion - Enable": the driver makes a frame between two real
+ *  ones in games without frame generation of their own.
+ */
+"smooth_motion" | 
+/**  "rBAR - Enable v2": 1 follows NVIDIA's list of games, 2 is every game. */
+"resizable_bar";
 
 export type OpError = {
 	op: number,
@@ -1357,6 +1371,8 @@ export type OpValue = { kind: "absent" } | { kind: "dword"; value: number } | { 
  *  it no longer has Windows' own value for the base plan (03 §4.1).
  */
 { kind: "changed_scheme"; value: string } | { kind: "bool"; value: boolean } | 
+/**  A clock offset. */
+{ kind: "megahertz"; value: number } | 
 /**  An installed package by its full name. */
 { kind: "package"; value: string };
 
@@ -1400,6 +1416,10 @@ export type PlanItem_Deserialize = {
 	tweak: string,
 	group: Group,
 	selected: boolean,
+	/**  Off until the user turns it on. */
+	optional?: boolean,
+	/**  Off because this selected tweak takes its place. */
+	replaced_by?: string | null,
 	costs: Cost[],
 	reboot: Reboot,
 	effect: Effect,
@@ -1414,6 +1434,10 @@ export type PlanItem_Serialize = {
 	tweak: string,
 	group: Group,
 	selected: boolean,
+	/**  Off until the user turns it on. */
+	optional: boolean,
+	/**  Off because this selected tweak takes its place. */
+	replaced_by: string | null,
 	costs: Cost[],
 	reboot: Reboot,
 	effect: Effect,
@@ -1424,7 +1448,9 @@ export type PlanItem_Serialize = {
 	changes: Change_Serialize[],
 };
 
-export type PlanKind = "optimized" | "all_in";
+export type PlanKind = "optimized" | "all_in" | 
+/**  Everything in All in, and what can cost stability. */
+"extreme";
 
 export type PlanSummary = {
 	/**  Selected tweaks. */
@@ -1467,6 +1493,9 @@ export type Plans_Deserialize = {
 	 *  showing two different plans (04 §11).
 	 */
 	all_in_adds_nothing: boolean,
+	extreme: Plan_Deserialize,
+	/**  Extreme has nothing for this PC beyond All in. */
+	extreme_adds_nothing: boolean,
 	/**  Manual findings (02 §5); not part of either plan. */
 	checklist: Finding_Deserialize[],
 };
@@ -1481,6 +1510,9 @@ export type Plans_Serialize = {
 	 *  showing two different plans (04 §11).
 	 */
 	all_in_adds_nothing: boolean,
+	extreme: Plan_Serialize,
+	/**  Extreme has nothing for this PC beyond All in. */
+	extreme_adds_nothing: boolean,
 	/**  Manual findings (02 §5); not part of either plan. */
 	checklist: Finding_Serialize[],
 };
@@ -2242,37 +2274,45 @@ export type Target = Target_Serialize | Target_Deserialize;
  *  Where a read or a change happens, expanded per instance. Shown on the
  *  plan line (04 §3).
  */
-export type Target_Deserialize = ({ type: "registry"; hive: Hive; key: string; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "registry_field"; hive: Hive; key: string; name: string; field: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "power_mode"; source: PowerSourceKind }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never } | ({ type: "active_power_scheme" }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "device"; class: DeviceClass; 
+export type Target_Deserialize = ({ type: "registry"; hive: Hive; key: string; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "registry_field"; hive: Hive; key: string; name: string; field: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "power_mode"; source: PowerSourceKind }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; uuid?: never } | ({ type: "active_power_scheme" }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "device"; class: DeviceClass; 
 /**  The driver's subkey under the device class, for example `0001`. */
-instance: string; adapter: Probe<string>; keyword: string }) & { device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; key?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "scheduled_task"; path: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; pnp?: never; setting?: never; source?: never } | ({ type: "volume"; setting: VolumeSettingKind; filesystem: FileSystem }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never } | ({ type: "defender_preference"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "optional_feature"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | {
+instance: string; adapter: Probe<string>; keyword: string }) & { device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; key?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "scheduled_task"; path: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "volume"; setting: VolumeSettingKind; filesystem: FileSystem }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never; uuid?: never } | ({ type: "defender_preference"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "optional_feature"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | {
 	type: "startup_entry",
-} & StartupEntry_Deserialize | ({ type: "app_package"; family: string }) & { adapter?: never; class?: never; device?: never; drive?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "disk_encryption"; drive: Drive }) & { adapter?: never; class?: never; device?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "service"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "nvidia_profile"; setting: NvidiaSetting }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never } | ({ type: "radeon_gpu"; 
+} & StartupEntry_Deserialize | ({ type: "app_package"; family: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "disk_encryption"; drive: Drive }) & { adapter?: never; class?: never; device?: never; domain?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "service"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "nvidia_profile"; setting: NvidiaSetting }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never; uuid?: never } | ({ type: "radeon_gpu"; 
 /**  The device instance path, stable across restarts. */
 pnp: string; 
 /**  The card's name, for the plan line. */
-name: Probe<string>; setting: RadeonSetting }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; source?: never } | ({ type: "display"; 
+name: Probe<string>; setting: RadeonSetting }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; source?: never; uuid?: never } | ({ type: "gpu_clock"; 
+/**  The card's NVML id, stable across restarts. */
+uuid: string; 
+/**  The card's name, for the plan line. */
+name: Probe<string>; domain: ClockDomain }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "display"; 
 /**  The GDI device, for example `\\.\DISPLAY1`. */
 device: string; 
 /**  The monitor's own name, for the plan line. */
-monitor: Probe<string> }) & { adapter?: never; class?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never };
+monitor: Probe<string> }) & { adapter?: never; class?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never };
 
 /**
  *  Where a read or a change happens, expanded per instance. Shown on the
  *  plan line (04 §3).
  */
-export type Target_Serialize = ({ type: "registry"; hive: Hive; key: string; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "registry_field"; hive: Hive; key: string; name: string; field: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "power_mode"; source: PowerSourceKind }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never } | ({ type: "active_power_scheme" }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "device"; class: DeviceClass; 
+export type Target_Serialize = ({ type: "registry"; hive: Hive; key: string; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "registry_field"; hive: Hive; key: string; name: string; field: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; filesystem?: never; instance?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "power_mode"; source: PowerSourceKind }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; uuid?: never } | ({ type: "active_power_scheme" }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "device"; class: DeviceClass; 
 /**  The driver's subkey under the device class, for example `0001`. */
-instance: string; adapter: Probe<string>; keyword: string }) & { device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; key?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "scheduled_task"; path: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; pnp?: never; setting?: never; source?: never } | ({ type: "volume"; setting: VolumeSettingKind; filesystem: FileSystem }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never } | ({ type: "defender_preference"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "optional_feature"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | {
+instance: string; adapter: Probe<string>; keyword: string }) & { device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; key?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "scheduled_task"; path: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "volume"; setting: VolumeSettingKind; filesystem: FileSystem }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never; uuid?: never } | ({ type: "defender_preference"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "optional_feature"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | {
 	type: "startup_entry",
-} & StartupEntry_Serialize | ({ type: "app_package"; family: string }) & { adapter?: never; class?: never; device?: never; drive?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "disk_encryption"; drive: Drive }) & { adapter?: never; class?: never; device?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "service"; name: string }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "nvidia_profile"; setting: NvidiaSetting }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never } | ({ type: "radeon_gpu"; 
+} & StartupEntry_Serialize | ({ type: "app_package"; family: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "disk_encryption"; drive: Drive }) & { adapter?: never; class?: never; device?: never; domain?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "service"; name: string }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never } | ({ type: "nvidia_profile"; setting: NvidiaSetting }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; name?: never; path?: never; pnp?: never; source?: never; uuid?: never } | ({ type: "radeon_gpu"; 
 /**  The device instance path, stable across restarts. */
 pnp: string; 
 /**  The card's name, for the plan line. */
-name: Probe<string>; setting: RadeonSetting }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; source?: never } | ({ type: "display"; 
+name: Probe<string>; setting: RadeonSetting }) & { adapter?: never; class?: never; device?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; source?: never; uuid?: never } | ({ type: "gpu_clock"; 
+/**  The card's NVML id, stable across restarts. */
+uuid: string; 
+/**  The card's name, for the plan line. */
+name: Probe<string>; domain: ClockDomain }) & { adapter?: never; class?: never; device?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; monitor?: never; path?: never; pnp?: never; setting?: never; source?: never } | ({ type: "display"; 
 /**  The GDI device, for example `\\.\DISPLAY1`. */
 device: string; 
 /**  The monitor's own name, for the plan line. */
-monitor: Probe<string> }) & { adapter?: never; class?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never };
+monitor: Probe<string> }) & { adapter?: never; class?: never; domain?: never; drive?: never; family?: never; field?: never; filesystem?: never; hive?: never; instance?: never; key?: never; keyword?: never; name?: never; path?: never; pnp?: never; setting?: never; source?: never; uuid?: never };
 
 /**
  *  What the UI shows about a tweak beside the plan (07 §5.4): never how it
@@ -2287,6 +2327,8 @@ export type TweakInfo = {
 	reboot: Reboot,
 	requires: string[],
 	sources: string[],
+	/**  Never planned again; listed so that old runs can be shown and undone. */
+	retired: boolean,
 };
 
 export type TweakState = 
@@ -2374,6 +2416,11 @@ export type UndoRecord_Deserialize = {
 	/**  The snapshot operations the app no longer owns after this record. */
 	released: number[],
 	error?: OpError | null,
+	/**
+	 *  The app turned it off by itself: the graphics driver crashed, or the
+	 *  PC went down hard, while it was on (`crate::clocks`).
+	 */
+	after_crash?: boolean,
 };
 
 export type UndoRecord_Serialize = {
@@ -2383,6 +2430,11 @@ export type UndoRecord_Serialize = {
 	/**  The snapshot operations the app no longer owns after this record. */
 	released: number[],
 	error: OpError | null,
+	/**
+	 *  The app turned it off by itself: the graphics driver crashed, or the
+	 *  PC went down hard, while it was on (`crate::clocks`).
+	 */
+	after_crash: boolean,
 };
 
 export type UndoReport = UndoReport_Serialize | UndoReport_Deserialize;

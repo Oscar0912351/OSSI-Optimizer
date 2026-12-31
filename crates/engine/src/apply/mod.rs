@@ -119,6 +119,20 @@ pub enum ApplyError {
     ForceNeedsOneTweak,
     #[error("run {run} is not waiting for a restart")]
     NotWaitingForRestart { run: String },
+    #[error("the overclock: {message}")]
+    Clocks { message: String },
+}
+
+impl ApplyError {
+    /// Another apply or undo holds the data folder; try again later.
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            ApplyError::Store {
+                store: StoreError::Busy
+            }
+        )
+    }
 }
 
 impl From<StoreError> for ApplyError {
@@ -521,7 +535,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
                 op: *op_index,
                 kind: op.kind().to_owned(),
                 target: read.target.clone(),
-                before,
+                before: op.original(before),
                 written: op.desired(),
                 created,
             }),
@@ -558,6 +572,7 @@ fn apply_one<S: OpSystem, P: RestorePoints>(
                 status: UndoStatus::ChangedByOthers,
                 released: vec![owner.op],
                 error: None,
+                after_crash: false,
             });
             cx.store.save_run(earlier)?;
         }
@@ -695,6 +710,7 @@ pub fn apply(
         let description = match kind {
             PlanKind::Optimized => "OSSI Optimizer - Optimized",
             PlanKind::AllIn => "OSSI Optimizer - All in",
+            PlanKind::Extreme => "OSSI Optimizer - Extreme",
         };
         if let Some(points) = cx.points.as_deref_mut() {
             run.restore_point = Some(points.begin(description));

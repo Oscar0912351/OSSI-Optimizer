@@ -144,3 +144,48 @@ sources = [
 type = "service"
 name = "WSearch"
 startup = "disabled"
+
+# Retired (05 §5.3): taken out of the plans in the 2026-12-06 research, kept so
+# that runs which applied them can still be undone. Never change the operations.
+[[tweak]]
+id = "background.delivery-optimization.no-peering"
+tier = "optimized"
+group = "performance"
+costs = []
+evidence = "B"
+effect = "measured"
+test = "plan/research/background.delivery-optimization.no-peering.md"
+reboot = "none"
+lifecycle = "retired"
+sources = [
+    "https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference",
+    "https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-faq",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'
+name = "DODownloadMode"
+value = { dword = 0 }
+
+[[tweak]]
+id = "background.diagnostic-data.required"
+tier = "allin"
+group = "performance"
+costs = []
+evidence = "B"
+effect = "measured"
+test = "plan/research/background.diagnostic-data.required.md"
+reboot = "none"
+lifecycle = "retired"
+sources = ["https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SOFTWARE\Policies\Microsoft\Windows\DataCollection'
+name = "AllowTelemetry"
+value = { dword = 1 }
+# 0 (Security) is stricter; Home and Pro treat it as 1 (kilde 26).
+accept = [{ dword = 0 }]

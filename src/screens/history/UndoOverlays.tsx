@@ -51,6 +51,7 @@ export function UndoResult({ overlay }: { overlay: Extract<Overlay, { name: "und
   const keepInPlans = useFlow((s) => s.keepInPlans);
   const openTab = useFlow((s) => s.openTab);
   const { result, single } = overlay;
+  const retired = useFlow((s) => (single ? s.catalog[single]?.retired : false));
   const count = (status: UndoStatus) => result.items.filter((i) => i.status === status).length;
   const drifted = result.items.filter((i) => i.status === "drifted");
   const lines = [
@@ -59,7 +60,8 @@ export function UndoResult({ overlay }: { overlay: Extract<Overlay, { name: "und
     count("failed") > 0 ? en.undo.failed(count("failed")) : null,
     count("not_restorable") > 0 ? en.undo.notRestorable(count("not_restorable")) : null,
   ].filter(Boolean);
-  const restoredSingle = single !== null && result.items.some((i) => i.tweak === single && (i.status === "restored" || i.status === "restored_pending_reboot"));
+  // Only a tweak that can still be planned is deselected by its undo (B33).
+  const restoredSingle = single !== null && !retired && result.items.some((i) => i.tweak === single && (i.status === "restored" || i.status === "restored_pending_reboot"));
   const title = result.reboot === "required" ? en.undo.restartTitle : result.reboot === "sign_out" ? en.undo.signOutTitle : en.undo.doneTitle;
   const summary = lines.length > 0 ? lines.join(" ") : drifted.length > 0 ? null : en.undo.nothing;
   const close = () => setOverlay(null);

@@ -37,7 +37,7 @@ fn scan_reports_every_step_and_keeps_its_budget() {
     );
     assert_eq!(
         result.states.len(),
-        Catalog::embedded().unwrap().tweaks.len()
+        Catalog::embedded().unwrap().plannable().count()
     );
     assert!(profile.cpu.physical_cores.is_known());
     assert!(profile.memory.total_bytes.is_known());

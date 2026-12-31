@@ -25,6 +25,8 @@ use crate::state::{TweakState, TweakStatus};
 pub enum PlanKind {
     Optimized,
     AllIn,
+    /// Everything in All in, and what can cost stability.
+    Extreme,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +39,9 @@ pub struct Plans {
     /// All in changes nothing beyond Optimized; the UI says so instead of
     /// showing two different plans (04 §11).
     pub all_in_adds_nothing: bool,
+    pub extreme: Plan,
+    /// Extreme has nothing for this PC beyond All in.
+    pub extreme_adds_nothing: bool,
     /// Manual findings (02 §5); not part of either plan.
     pub checklist: Vec<Finding>,
 }
@@ -59,6 +64,12 @@ pub struct PlanItem {
     pub tweak: String,
     pub group: Group,
     pub selected: bool,
+    /// Off until the user turns it on.
+    #[serde(default)]
+    pub optional: bool,
+    /// Off because this selected tweak takes its place.
+    #[serde(default)]
+    pub replaced_by: Option<String>,
     pub costs: Vec<Cost>,
     pub reboot: Reboot,
     pub effect: Effect,
@@ -121,6 +132,32 @@ pub struct PlanSummary {
 pub struct Preferences {
     #[serde(default)]
     pub excluded: BTreeSet<String>,
+    /// Optional tweaks the user turned on.
+    #[serde(default)]
+    pub included: BTreeSet<String>,
+}
+
+impl Preferences {
+    /// Turns one id off or on. An optional tweak is off by default, so what
+    /// is remembered is that it is on.
+    pub fn set(&mut self, catalog: &Catalog, id: &str, excluded: bool) {
+        let optional = catalog.get(id).is_some_and(|t| t.optional);
+        match (optional, excluded) {
+            (true, true) => self.included.remove(id),
+            (true, false) => self.included.insert(id.to_owned()),
+            (false, true) => self.excluded.insert(id.to_owned()),
+            (false, false) => self.excluded.remove(id),
+        };
+    }
+
+    /// Every id that is off: deselected, or optional and not turned on.
+    fn off(&self, catalog: &Catalog) -> BTreeSet<String> {
+        let optional = catalog
+            .plannable()
+            .filter(|t| t.optional && !self.included.contains(&t.id))
+            .map(|t| t.id.clone());
+        self.excluded.iter().cloned().chain(optional).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -165,14 +202,8 @@ pub fn update_excluded(
             return Err(PlanError::InvalidExclusion { id: id.clone() });
         }
     }
-    if excluded {
-        for id in ids {
-            preferences.excluded.insert(id.clone());
-        }
-    } else {
-        for id in ids {
-            preferences.excluded.remove(id);
-        }
+    for id in ids {
+        preferences.set(catalog, id, excluded);
     }
     Ok(())
 }
@@ -183,7 +214,11 @@ enum Outcome {
 }
 
 fn in_plan(tweak: &Tweak, kind: PlanKind) -> bool {
-    tweak.tier == Tier::Optimized || kind == PlanKind::AllIn
+    match tweak.tier {
+        Tier::Optimized => true,
+        Tier::Allin => kind != PlanKind::Optimized,
+        Tier::Extreme => kind == PlanKind::Extreme,
+    }
 }
 
 fn changes(tweak: &Tweak, status: &TweakStatus) -> Vec<Change> {
@@ -253,7 +288,14 @@ fn build_plan(
         .collect();
     let mut replaced_by: HashMap<&str, &str> = HashMap::new();
     for tweak in &tweaks {
-        if candidates.contains(tweak.id.as_str()) {
+        // An optional tweak only takes another's place once it is chosen
+        // (`apply_selection`), or when it already stands.
+        let takes_over = if tweak.optional {
+            state_of(&tweak.id).is_some_and(|s| s.state == TweakState::Applied)
+        } else {
+            candidates.contains(tweak.id.as_str())
+        };
+        if takes_over {
             for replaced in &tweak.replaces {
                 replaced_by
                     .entry(replaced.as_str())
@@ -320,6 +362,8 @@ fn build_plan(
                 tweak: tweak.id.clone(),
                 group: tweak.group,
                 selected: true,
+                optional: tweak.optional,
+                replaced_by: None,
                 costs: tweak.costs.clone(),
                 reboot: tweak.reboot,
                 effect: tweak.effect,
@@ -355,6 +399,7 @@ fn apply_selection(
 ) {
     for item in &mut plan.items {
         item.selected = !excluded.contains(&item.tweak);
+        item.replaced_by = None;
         for change in &mut item.changes {
             change.selected = change.id.as_ref().is_none_or(|id| !excluded.contains(id));
         }
@@ -368,6 +413,19 @@ fn apply_selection(
                 == 0
         {
             item.selected = false;
+        }
+    }
+    let replaced: Vec<(String, String)> = plan
+        .items
+        .iter()
+        .filter(|i| i.selected && i.optional)
+        .filter_map(|i| catalog.get(&i.tweak))
+        .flat_map(|t| t.replaces.iter().map(|r| (r.clone(), t.id.clone())))
+        .collect();
+    for item in &mut plan.items {
+        if let Some((_, by)) = replaced.iter().find(|(id, _)| *id == item.tweak) {
+            item.selected = false;
+            item.replaced_by = Some(by.clone());
         }
     }
     loop {
@@ -405,17 +463,14 @@ fn apply_selection(
     plan.revision = revision::compute(scan_id, catalog_version, plan);
 }
 
-/// Both plans for a scan (04 §3).
+/// Every plan for a scan (04 §3).
 pub fn build_plans(scan: &ScanResult, catalog: &Catalog, prefs: &Preferences) -> Plans {
     let context = Context::new(&scan.profile);
-    let optimized = build_plan(
-        PlanKind::Optimized,
-        scan,
-        catalog,
-        &context,
-        &prefs.excluded,
-    );
-    let all_in = build_plan(PlanKind::AllIn, scan, catalog, &context, &prefs.excluded);
+    let off = prefs.off(catalog);
+    let build = |kind| build_plan(kind, scan, catalog, &context, &off);
+    let optimized = build(PlanKind::Optimized);
+    let all_in = build(PlanKind::AllIn);
+    let extreme = build(PlanKind::Extreme);
     let ids =
         |plan: &Plan| -> BTreeSet<String> { plan.items.iter().map(|i| i.tweak.clone()).collect() };
     let checklist = checklist_for(scan, &optimized, &all_in);
@@ -423,8 +478,10 @@ pub fn build_plans(scan: &ScanResult, catalog: &Catalog, prefs: &Preferences) ->
         scan_id: scan.scan_id.clone(),
         catalog_version: catalog.version,
         all_in_adds_nothing: ids(&optimized) == ids(&all_in),
+        extreme_adds_nothing: ids(&all_in) == ids(&extreme),
         optimized,
         all_in,
+        extreme,
         checklist,
     }
 }
@@ -460,6 +517,7 @@ pub fn select(
     let mut plan = match kind {
         PlanKind::Optimized => plans.optimized.clone(),
         PlanKind::AllIn => plans.all_in.clone(),
+        PlanKind::Extreme => plans.extreme.clone(),
     };
     let known: BTreeSet<&str> = plan
         .items

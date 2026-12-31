@@ -309,6 +309,7 @@ ul {
 }
 
 .seg button {
+  white-space: nowrap;
   height: 34px;
   padding: 0 24px;
   border-radius: var(--r-pill);

@@ -5,8 +5,8 @@
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands::{
-    account, app, apply, autostart, cleanup, external, measure, plan, reboot, restore_points, scan,
-    settings, startup, update,
+    account, app, apply, autostart, cleanup, clocks, external, measure, plan, reboot,
+    restore_points, scan, settings, startup, update,
 };
 use crate::events::{
     AccountChangedEvent, ApplyProgressEvent, ApplyStartedEvent, CleanupProgressEvent,
@@ -21,6 +21,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             app::quit,
             startup::startup_check,
             startup::launch_run,
+            clocks::clocks_turned_off,
             scan::scan,
             measure::measure,
             measure::cancel_measure,

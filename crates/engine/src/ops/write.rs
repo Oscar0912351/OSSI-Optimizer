@@ -19,7 +19,9 @@ use super::startup::APPROVED;
 use super::{overlay, set_string_field, string_field, value_of, OpReader, SystemReader};
 use super::{DEFENDER, FILE_SYSTEM};
 use crate::apply::{ApplyError, OpFailure, OpSystem, RestorePoints};
-use crate::catalog::ops::{Hive, OpRead, OpValue, Operation, RegData, StartupLocation, Target};
+use crate::catalog::ops::{
+    ClockDomain, Hive, OpRead, OpValue, Operation, RegData, StartupLocation, Target,
+};
 use crate::profile::display;
 use crate::profile::network::NET_CLASS;
 use crate::profile::{Conversion, ProbeResult, SystemProfile, UnknownReason};
@@ -27,6 +29,7 @@ use crate::run::{Created, FailReason, OpSnapshot, RestoreOutcome, RestorePoint};
 use crate::sys::adlx::{Adlx, AdlxError};
 use crate::sys::devices::DeviceSet;
 use crate::sys::nvapi::{Drs, NvError};
+use crate::sys::nvml::{Nvml, NvmlError};
 use crate::sys::registry::{self, RegValue};
 use crate::sys::services::{self, Startup};
 use crate::sys::wmi::Wmi;
@@ -124,6 +127,38 @@ fn drs() -> Result<Drs, OpFailure> {
     Drs::open()
         .map_err(nv_failure)?
         .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the NVIDIA driver is gone"))
+}
+
+fn nvml_failure(error: NvmlError) -> OpFailure {
+    let reason = if error.access_denied() {
+        FailReason::AccessDenied
+    } else {
+        FailReason::Other
+    };
+    OpFailure::new(reason, error.status as u32, error.to_string())
+}
+
+fn nvml() -> Result<Nvml, OpFailure> {
+    Nvml::open()
+        .map_err(nvml_failure)?
+        .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the NVIDIA driver is gone"))
+}
+
+/// The card and clock a target names; checked by `owns_target`.
+fn clock_of(target: &Target) -> Result<(&str, ClockDomain), OpFailure> {
+    match target {
+        Target::GpuClock { uuid, domain, .. } => Ok((uuid, *domain)),
+        _ => Err(other("not a graphics card clock")),
+    }
+}
+
+fn set_clock(target: &Target, mhz: i32) -> Result<(), OpFailure> {
+    let (uuid, domain) = clock_of(target)?;
+    if nvml()?.set(uuid, domain, mhz).map_err(nvml_failure)? {
+        Ok(())
+    } else {
+        Err(OpFailure::new(FailReason::NotFound, 0, "the card is gone"))
+    }
 }
 
 fn adlx() -> Result<Adlx, OpFailure> {
@@ -487,6 +522,14 @@ impl OpSystem for SystemOps<'_> {
                     Vec::new(),
                 ))
             }
+            Operation::GpuClock { .. } => {
+                let (uuid, domain) = clock_of(target)?;
+                let mhz = nvml()?
+                    .get(uuid, domain)
+                    .map_err(nvml_failure)?
+                    .ok_or_else(|| OpFailure::new(FailReason::NotFound, 0, "the card is gone"))?;
+                Ok((OpValue::Megahertz(mhz), Vec::new()))
+            }
             // The rate itself, not "at the highest": restore sets it back.
             Operation::DisplayMode { .. } => {
                 Ok((OpValue::Dword(Self::screen(target)?.refresh_hz), Vec::new()))
@@ -614,6 +657,7 @@ impl OpSystem for SystemOps<'_> {
             Operation::RadeonSetting { enabled, .. } => adlx()?
                 .set_anti_lag(radeon_pnp(target)?, *enabled)
                 .map_err(adlx_failure),
+            Operation::GpuClock { offset_mhz, .. } => set_clock(target, *offset_mhz),
             Operation::StartupEntry { .. }
             | Operation::AppPackage { .. }
             | Operation::DiskEncryption { .. } => Err(other("this value cannot be written")),
@@ -749,6 +793,10 @@ impl OpSystem for SystemOps<'_> {
                     .set_anti_lag(radeon_pnp(&snapshot.target)?, bool_of(before)?)
                     .map_err(adlx_failure)?;
             }
+            Operation::GpuClock { .. } => match before {
+                OpValue::Megahertz(mhz) => set_clock(&snapshot.target, *mhz)?,
+                _ => return Err(other("the snapshot is not a clock offset")),
+            },
             Operation::AppPackage { .. } | Operation::DiskEncryption { .. } => {
                 return Err(OpFailure::new(
                     FailReason::NotRestorable,

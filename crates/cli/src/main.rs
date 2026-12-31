@@ -222,6 +222,7 @@ enum Command {
 enum PlanArg {
     Optimized,
     AllIn,
+    Extreme,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -429,6 +430,7 @@ fn run_apply(
     let kind = match plan {
         PlanArg::Optimized => PlanKind::Optimized,
         PlanArg::AllIn => PlanKind::AllIn,
+        PlanArg::Extreme => PlanKind::Extreme,
     };
     let catalog = match embedded_catalog() {
         Ok(catalog) => catalog,

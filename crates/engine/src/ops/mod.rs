@@ -10,16 +10,16 @@ use std::collections::HashMap;
 
 use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
-use crate::catalog::ops::{radeon_device, Hive, OpRead, OpValue, Operation, Target};
+use crate::catalog::ops::{radeon_device, Hive, NvidiaSetting, OpRead, OpValue, Operation, Target};
 use crate::profile::network::{self, NET_CLASS};
 use crate::profile::user::{interactive_user, InteractiveUser};
 use crate::profile::{
-    apps, display, failed, Conversion, GpuKind, NetKind, Probe, ProbeResult, SystemProfile,
-    UnknownReason,
+    apps, display, failed, Conversion, GpuKind, GpuVendor, NetKind, Probe, ProbeResult,
+    SystemProfile, UnknownReason,
 };
 use crate::sys::registry::{self, RegValue};
 use crate::sys::wmi::Wmi;
-use crate::sys::{adlx, nvapi, packages, power, services, tasks};
+use crate::sys::{adlx, nvapi, nvml, packages, power, services, tasks};
 
 /// Reads what an operation's place holds now, expanded per instance.
 pub trait OpReader {
@@ -117,6 +117,36 @@ impl<'a> SystemReader<'a> {
         Ok(crate::profile::security::encryption(wmi, drive.trim())?.conversion)
     }
 
+    /// Whether this driver, and for Resizable BAR the firmware, acts on a
+    /// setting. Without that a write would stand and do nothing.
+    fn has_setting(&self, setting: NvidiaSetting) -> ProbeResult<bool> {
+        let first = setting.first_driver();
+        if first > 0 {
+            let gpus = match &self.profile.gpus {
+                Probe::Known(gpus) => gpus,
+                Probe::Unknown(reason) => return Err(reason.clone()),
+            };
+            let driver = gpus
+                .iter()
+                .filter(|gpu| gpu.vendor == GpuVendor::Nvidia)
+                .find_map(|gpu| match &gpu.driver_version {
+                    Probe::Known(version) => nvidia_driver(version),
+                    Probe::Unknown(_) => None,
+                })
+                .ok_or_else(|| failed("the NVIDIA driver version is unknown"))?;
+            if driver < first {
+                return Ok(false);
+            }
+        }
+        if setting == NvidiaSetting::ResizableBar {
+            return Ok(match nvml::Nvml::open()? {
+                Some(nvml) => nvml.resizable_bar()?,
+                None => false,
+            });
+        }
+        Ok(true)
+    }
+
     /// The root and path of a registry key in a hive. `user` is the signed-in
     /// user's hive, never HKCU (01 §5).
     fn key(&mut self, hive: Hive, key: &str) -> ProbeResult<(HKEY, String)> {
@@ -125,6 +155,13 @@ impl<'a> SystemReader<'a> {
             Hive::User => Ok((HKEY_USERS, format!(r"{}\{key}", self.user()?.sid))),
         }
     }
+}
+
+/// NVIDIA's own version number from the one Windows shows: the last five
+/// digits, so `32.0.16.2140` is 621.40 and gives 62140.
+fn nvidia_driver(version: &str) -> Option<u32> {
+    let digits: String = version.chars().filter(char::is_ascii_digit).collect();
+    digits.get(digits.len().checked_sub(5)?..)?.parse().ok()
 }
 
 fn value_of(value: Option<RegValue>) -> OpValue {
@@ -353,14 +390,38 @@ impl OpReader for SystemReader<'_> {
                 let Some(drs) = nvapi::Drs::open()? else {
                     return Ok(Vec::new());
                 };
+                if !self.has_setting(*setting)? {
+                    return Ok(Vec::new());
+                }
                 let current = drs
                     .get(setting.id())?
                     .map_or(OpValue::Absent, |value| OpValue::Dword(value.current));
                 Ok(one(
                     Target::NvidiaProfile { setting: *setting },
                     current,
-                    Some(OpValue::Dword(0)),
+                    Some(OpValue::Dword(setting.default_value())),
                 ))
+            }
+            Operation::GpuClock { domain, offset_mhz } => {
+                let Some(nvml) = nvml::Nvml::open()? else {
+                    return Ok(Vec::new());
+                };
+                Ok(nvml
+                    .offsets(*domain, *offset_mhz)?
+                    .into_iter()
+                    .map(|(card, mhz)| OpRead {
+                        current: OpValue::Megahertz(mhz),
+                        target: Target::GpuClock {
+                            uuid: card.uuid,
+                            name: card.name.map_or_else(
+                                || Probe::Unknown(failed("the driver gave no name")),
+                                Probe::Known,
+                            ),
+                            domain: *domain,
+                        },
+                        default: None,
+                    })
+                    .collect())
             }
             Operation::RadeonSetting { setting, .. } => {
                 let Some(adlx) = adlx::Adlx::open()? else {
@@ -556,6 +617,13 @@ mod tests {
             RadeonSetting::AntiLag
         )
         .is_empty());
+    }
+
+    #[test]
+    fn the_nvidia_version_is_the_last_five_digits() {
+        assert_eq!(super::nvidia_driver("32.0.16.2140"), Some(62_140));
+        assert_eq!(super::nvidia_driver("32.0.15.6094"), Some(56_094));
+        assert_eq!(super::nvidia_driver("1.2"), None);
     }
 
     #[test]

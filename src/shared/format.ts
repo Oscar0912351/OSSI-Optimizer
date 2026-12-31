@@ -104,9 +104,14 @@ const twoDecimals = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, m
 const signed = (format: Intl.NumberFormat, value: number) =>
   `${value > 0 ? "+" : value < 0 ? "−" : ""}${format.format(Math.abs(value))}`;
 
+const PLAN_NAMES: Record<PlanKind, string> = { optimized: en.plans.optimized, all_in: en.plans.allIn, extreme: en.plans.extreme };
+
 export function planName(kind: PlanKind): string {
-  return kind === "optimized" ? en.plans.optimized : en.plans.allIn;
+  return PLAN_NAMES[kind];
 }
+
+/** Every plan, mildest first, as choices. */
+export const PLAN_CHOICES = (["optimized", "all_in", "extreme"] as const).map((value) => ({ value, label: PLAN_NAMES[value] }));
 
 /** `Dec 6, 2026, 01:49` */
 export function longDate(iso: string | null): string {
@@ -188,6 +193,8 @@ export function opValue(target: Target_Serialize, value: OpValue): string {
     case "dword":
       if (target.type === "nvidia_profile") return nvidiaValue(target.setting, value.value);
       return String(value.value);
+    case "megahertz":
+      return value.value === 0 ? en.detail.stockClock : `${signed(integer, value.value)} MHz`;
     case "text":
       return target.type === "service" ? (en.detail.serviceStartup[value.value] ?? value.value) : value.value;
     case "package":
@@ -210,6 +217,10 @@ function nvidiaValue(setting: NvidiaSetting, value: number): string {
       return value ? en.detail.on : en.detail.off;
     case "low_latency_panel_state":
       return en.detail.lowLatencyModes[value] ?? String(value);
+    case "smooth_motion":
+      return value ? en.detail.on : en.detail.off;
+    case "resizable_bar":
+      return en.detail.resizableBar[value] ?? String(value);
   }
 }
 
@@ -248,6 +259,8 @@ export function targetPlace(target: Target_Serialize): string {
       return `Display · ${known(target.monitor) ?? target.device}`;
     case "nvidia_profile":
       return `NVIDIA driver, global profile · ${en.detail.nvidiaSettings[target.setting]}`;
+    case "gpu_clock":
+      return `${known(target.name) ?? "NVIDIA graphics"} · ${en.detail.clocks[target.domain]}`;
     case "radeon_gpu":
       return `${known(target.name) ?? "Radeon graphics"} · ${en.detail.radeonSettings[target.setting]}`;
   }

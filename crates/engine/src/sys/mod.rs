@@ -7,6 +7,7 @@ pub(crate) mod devices;
 pub(crate) mod eventlog;
 pub(crate) mod icon;
 pub(crate) mod nvapi;
+pub(crate) mod nvml;
 pub(crate) mod packages;
 pub(crate) mod pdh;
 pub(crate) mod power;

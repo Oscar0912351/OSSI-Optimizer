@@ -62,7 +62,9 @@ pub async fn confirm_run(app: AppHandle, run: String) -> Result<Confirmation, Co
             &mut WindowsMachine,
             &scan.profile,
             &run,
-        )?;
+        );
+        state.forget_autostart();
+        let confirmation = confirmation?;
         reboot::tidy(&store, &mut reopener())?;
         state.set_scan(scan);
         Ok(confirmation)

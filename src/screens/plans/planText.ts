@@ -1,4 +1,4 @@
-import type { Cost, Finding_Serialize, PlanItem_Serialize, PlanKind, Plan_Serialize, Reboot, ScanResult_Serialize, SkipReason } from "../../shared/bindings";
+import type { Cost, Finding_Serialize, PlanItem_Serialize, PlanKind, Plan_Serialize, Reboot, Plans_Serialize, ScanResult_Serialize, SkipReason } from "../../shared/bindings";
 import { known } from "../../shared/format";
 import { en } from "../../shared/i18n/en";
 import type { Fact } from "../../shared/ui/parts";
@@ -9,7 +9,7 @@ export type PlanOutcomeKind =
   | "unknown"
   | "not_applicable"
   | "already_set"
-  | "all_in_adds_nothing";
+  | "adds_nothing";
 
 export interface PlanSkipCounts {
   alreadySet: number;
@@ -31,6 +31,15 @@ export interface PlanOutcome {
   counts: PlanSkipCounts;
   facts: Fact[];
   breakdown: string[];
+}
+
+export function planOf(plans: Plans_Serialize, kind: PlanKind): Plan_Serialize {
+  return plans[kind];
+}
+
+/** The plan only repeats the milder one before it. */
+export function addsNothing(plans: Plans_Serialize, kind: PlanKind): boolean {
+  return kind === "all_in" ? plans.all_in_adds_nothing : kind === "extreme" && plans.extreme_adds_nothing;
 }
 
 export function skipCounts(plan: Plan_Serialize, manualChecks: number): PlanSkipCounts {
@@ -69,12 +78,15 @@ export function skipCounts(plan: Plan_Serialize, manualChecks: number): PlanSkip
  * 3. Only non-applicable / blocked / replaced -> "No applicable changes"
  * 4. All applicable settings already match -> "No recommended changes"
  */
-export function planOutcome(
-  plan: Plan_Serialize,
-  planKind: PlanKind,
-  allInAddsNothing: boolean,
-  manualChecks: number,
-): PlanOutcome {
+const SAY: Record<PlanKind, { cta: string; summary: string }> = {
+  optimized: { cta: en.plans.applyOptimized, summary: en.plans.optimizedSay },
+  all_in: { cta: en.plans.reviewAllIn, summary: en.plans.allInSay },
+  extreme: { cta: en.plans.reviewExtreme, summary: en.plans.extremeSay },
+};
+
+export function planOutcome(plans: Plans_Serialize, planKind: PlanKind): PlanOutcome {
+  const plan = planOf(plans, planKind);
+  const manualChecks = plans.checklist.length;
   const counts = skipCounts(plan, manualChecks);
   const breakdown: string[] = [];
   if (counts.alreadySet > 0) breakdown.push(en.plans.alreadyRightCount(counts.alreadySet));
@@ -139,12 +151,12 @@ export function planOutcome(
     };
   }
 
-  if (planKind === "all_in" && allInAddsNothing) {
+  if (addsNothing(plans, planKind)) {
     return {
-      kind: "all_in_adds_nothing",
+      kind: "adds_nothing",
       empty: true,
       ctaLabel: en.plans.allInAddsNothingShort,
-      summaryLine: en.plans.allInAddsNothing,
+      summaryLine: planKind === "extreme" ? en.plans.extremeAddsNothing : en.plans.allInAddsNothing,
       counts,
       facts: planFacts(plan, counts.alreadySet),
       breakdown,
@@ -154,8 +166,8 @@ export function planOutcome(
   return {
     kind: "ready",
     empty: false,
-    ctaLabel: planKind === "optimized" ? en.plans.applyOptimized : en.plans.reviewAllIn,
-    summaryLine: planKind === "optimized" ? en.plans.optimizedSay : en.plans.allInSay,
+    ctaLabel: SAY[planKind].cta,
+    summaryLine: SAY[planKind].summary,
     counts,
     facts: planFacts(plan, counts.alreadySet),
     breakdown,
@@ -182,7 +194,7 @@ export function finishNote(plan: Plan_Serialize): string | null {
   return null;
 }
 
-const COST_ORDER: Cost[] = ["irreversible", "security", "feature", "power", "stability"];
+const COST_ORDER: Cost[] = ["irreversible", "security", "feature", "stability", "latency", "power"];
 
 /** Costs that are marked red wherever they are shown (07b §10.1). */
 export function isRedCost(costs: Cost[]): boolean {
@@ -211,7 +223,9 @@ export function planFacts(plan: Plan_Serialize, alreadySet = 0): Fact[] {
         ? { text: en.plans.usesMorePower, color: "ember" }
         : has("stability")
           ? { text: en.costs.stability, color: "ember" }
-          : null;
+          : has("latency")
+            ? { text: en.costs.latency, color: "ember" }
+            : null;
   const targets = plan.summary.changes !== plan.summary.count ? [{ text: en.plans.targetsCount(plan.summary.changes) }] : [];
   return [
     ...targets,

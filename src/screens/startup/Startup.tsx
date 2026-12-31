@@ -93,7 +93,7 @@ function AppIcon({ entry }: { entry: AutostartEntry_Serialize }) {
   return (
     <span className="lead" aria-hidden="true">
       <Dot color={impactSeg(entry)} />
-      <span className="ico">{entry.icon && !broken ? <img src={entry.icon} alt="" draggable={false} onError={() => setBroken(true)} /> : <b>{entry.name.match(/[p{L}p{N}]/u)?.[0]?.toUpperCase() ?? "?"}</b>}</span>
+      <span className="ico">{entry.icon && !broken ? <img src={entry.icon} alt="" draggable={false} onError={() => setBroken(true)} /> : <b>{entry.name.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? "?"}</b>}</span>
     </span>
   );
 }

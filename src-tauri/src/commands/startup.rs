@@ -1,5 +1,6 @@
 use ossi_engine::startup::{self, Startup};
 use ossi_engine::store::Store;
+use ossi_engine::ComScope;
 use tauri::AppHandle;
 
 use super::{blocking, logged};
@@ -13,6 +14,14 @@ pub async fn startup_check(app: AppHandle) -> Result<Startup, CommandError> {
     let result = blocking(app, |_, state| {
         let startup = startup::check(&state.catalog);
         log::info!("startup: {}", state_name(&startup));
+        if matches!(startup, Startup::Ready { .. } | Startup::Waiting { .. }) {
+            // The task may not have run, for example when the app is not in
+            // Program Files.
+            let _com = ComScope::enter();
+            if let Err(error) = super::clocks::restore(&state.catalog) {
+                log::warn!("startup: {error}");
+            }
+        }
         Ok(startup)
     })
     .await;

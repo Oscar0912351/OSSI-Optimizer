@@ -150,6 +150,11 @@ pub enum NvidiaSetting {
     /// "Ultra Low Latency - CPL State": what NVIDIA's own control panel
     /// shows for Low Latency Mode (0 off, 1 on, 2 ultra).
     LowLatencyPanelState,
+    /// "Smooth Motion - Enable": the driver makes a frame between two real
+    /// ones in games without frame generation of their own.
+    SmoothMotion,
+    /// "rBAR - Enable v2": 1 follows NVIDIA's list of games, 2 is every game.
+    ResizableBar,
 }
 
 impl NvidiaSetting {
@@ -158,6 +163,47 @@ impl NvidiaSetting {
             NvidiaSetting::MaxPrerenderedFrames => 0x007B_A09E,
             NvidiaSetting::UltraLowLatency => 0x1083_5000,
             NvidiaSetting::LowLatencyPanelState => 0x0005_F543,
+            NvidiaSetting::SmoothMotion => 0xB0D3_84C0,
+            NvidiaSetting::ResizableBar => 0x000B_FA21,
+        }
+    }
+
+    /// What the driver does when nothing sets it.
+    pub fn default_value(self) -> u32 {
+        match self {
+            NvidiaSetting::ResizableBar => 1,
+            _ => 0,
+        }
+    }
+
+    /// The first driver that has the setting, as NVIDIA writes it without
+    /// the dot (62140 is 621.40). An older one would keep the value and
+    /// ignore it. RTX 40 got Smooth Motion with 590.
+    pub fn first_driver(self) -> u32 {
+        match self {
+            NvidiaSetting::SmoothMotion => 59_026,
+            NvidiaSetting::ResizableBar => 61_656,
+            _ => 0,
+        }
+    }
+}
+
+/// Which clock of a graphics card an offset is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum ClockDomain {
+    Core,
+    Memory,
+}
+
+impl ClockDomain {
+    /// The only offsets the catalogue may write, in NVML's MHz. Memory
+    /// counts the transfer rate, twice what overclocking tools show.
+    pub fn steps(self) -> [i32; 2] {
+        match self {
+            ClockDomain::Core => [100, 175],
+            ClockDomain::Memory => [1000, 2000],
         }
     }
 }
@@ -277,6 +323,12 @@ pub enum Operation {
         setting: RadeonSetting,
         enabled: bool,
     },
+    /// A clock offset on every NVIDIA card that takes it. Gone after a
+    /// restart; `crate::clocks` sets it again.
+    GpuClock {
+        domain: ClockDomain,
+        offset_mhz: i32,
+    },
 }
 
 /// A value an operation reads or wants. Registry values keep their type so a
@@ -303,6 +355,8 @@ pub enum OpValue {
     /// it no longer has Windows' own value for the base plan (03 §4.1).
     ChangedScheme(String),
     Bool(bool),
+    /// A clock offset.
+    Megahertz(i32),
     /// An installed package by its full name.
     Package(String),
 }
@@ -367,6 +421,13 @@ pub enum Target {
         /// The card's name, for the plan line.
         name: Probe<String>,
         setting: RadeonSetting,
+    },
+    GpuClock {
+        /// The card's NVML id, stable across restarts.
+        uuid: String,
+        /// The card's name, for the plan line.
+        name: Probe<String>,
+        domain: ClockDomain,
     },
     Display {
         /// The GDI device, for example `\\.\DISPLAY1`.
@@ -450,6 +511,7 @@ pub enum Place {
     DisplayMode,
     Nvidia(NvidiaSetting),
     Radeon(RadeonSetting),
+    GpuClock(ClockDomain),
 }
 
 impl Place {
@@ -499,6 +561,7 @@ impl Operation {
             Operation::DisplayMode { .. } => "display_mode",
             Operation::NvidiaSetting { .. } => "nvidia_setting",
             Operation::RadeonSetting { .. } => "radeon_setting",
+            Operation::GpuClock { .. } => "gpu_clock",
         }
     }
 
@@ -523,6 +586,7 @@ impl Operation {
             Operation::DisplayMode { .. } => OpValue::Bool(true),
             Operation::NvidiaSetting { value, .. } => OpValue::Dword(*value),
             Operation::RadeonSetting { enabled, .. } => OpValue::Bool(*enabled),
+            Operation::GpuClock { offset_mhz, .. } => OpValue::Megahertz(*offset_mhz),
         }
     }
 
@@ -533,7 +597,26 @@ impl Operation {
             Operation::RegistryValue { from, .. } if !from.is_empty() => {
                 self.matches(read) || from.iter().any(|value| value.value() == read.current)
             }
+            // An offset we never write comes from the user's own tool.
+            Operation::GpuClock { domain, .. } => {
+                matches!(read.current, OpValue::Megahertz(mhz) if mhz == 0 || domain.steps().contains(&mhz))
+            }
             _ => true,
+        }
+    }
+
+    /// Windows forgets the value at every restart.
+    pub fn resets_at_restart(&self) -> bool {
+        matches!(self, Operation::GpuClock { .. })
+    }
+
+    /// The value undo goes back to when `current` stands before a write.
+    /// Clock offsets are only changed from stock or from another of our own
+    /// steps, so the original is always stock.
+    pub fn original(&self, current: OpValue) -> OpValue {
+        match self {
+            Operation::GpuClock { .. } => OpValue::Megahertz(0),
+            _ => current,
         }
     }
 
@@ -595,6 +678,7 @@ impl Operation {
             Operation::DisplayMode { .. } => Place::DisplayMode,
             Operation::NvidiaSetting { setting, .. } => Place::Nvidia(*setting),
             Operation::RadeonSetting { setting, .. } => Place::Radeon(*setting),
+            Operation::GpuClock { domain, .. } => Place::GpuClock(*domain),
         }
     }
 
@@ -613,6 +697,7 @@ impl Operation {
             Operation::StartupEntry { enabled } => !enabled,
             Operation::AppPackage { installed, .. } => !installed,
             Operation::DiskEncryption { decrypted, .. } => *decrypted,
+            Operation::GpuClock { domain, offset_mhz } => domain.steps().contains(offset_mhz),
             _ => true,
         }
     }
@@ -655,6 +740,7 @@ impl Target {
             Target::Display { device, .. } => format!("display:{}", l(device)),
             Target::NvidiaProfile { setting } => format!("nvidia:{setting:?}"),
             Target::RadeonGpu { pnp, setting, .. } => format!("radeon:{setting:?}:{}", l(pnp)),
+            Target::GpuClock { uuid, domain, .. } => format!("gpu_clock:{domain:?}:{}", l(uuid)),
         }
     }
 }
@@ -778,6 +864,8 @@ impl Operation {
                     pnp, setting: s, ..
                 },
             ) => setting == s && radeon_device(pnp),
+            // The id only picks among the cards NVML lists.
+            (Operation::GpuClock { domain, .. }, Target::GpuClock { domain: d, .. }) => domain == d,
             _ => false,
         }
     }

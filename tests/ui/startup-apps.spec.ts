@@ -19,6 +19,8 @@ test("the tab lists every startup app with its impact, highest first", async ({ 
   await expect(row(page, "Chat App")).toContainText("High impact");
   await expect(row(page, "Chat App")).toContainText("4.2 s CPU · 90 MB read · 310 MB now");
   await expect(row(page, "Notes")).toContainText("Not measured");
+  // Without an icon the app shows the first letter of its name.
+  await expect(row(page, "Chat App").locator(".ico")).toHaveText("C");
   await expect(page.locator(".dial")).toContainText("of 5 start with Windows");
   await expect(page.locator(".facts")).toContainText("1 with high impact");
 });

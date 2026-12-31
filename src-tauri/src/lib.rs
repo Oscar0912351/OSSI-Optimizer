@@ -8,6 +8,7 @@ mod prefs;
 mod state;
 mod update;
 
+use commands::clocks::CLOCKS_ARG;
 use error::{AppError, Context};
 use ossi_engine::catalog::Catalog;
 use state::{resume_arg, AppState};
@@ -25,6 +26,9 @@ pub fn run() -> Result<(), AppError> {
             .collect::<Vec<_>>()
             .join("; "),
     })?;
+    if std::env::args().skip(1).any(|arg| arg == CLOCKS_ARG) {
+        return keep_clocks(&catalog);
+    }
     let launch_run = resume_arg(std::env::args().skip(1));
     let ipc = ipc::builder();
     tauri::Builder::default()
@@ -87,6 +91,27 @@ pub fn run() -> Result<(), AppError> {
         })
         .run(tauri::generate_context!())
         .context("Running the app")
+}
+
+/// What the overclock task starts: no window, only the clocks. An apply or
+/// undo in the open app holds the data folder for a while, so this waits.
+fn keep_clocks(catalog: &Catalog) -> Result<(), AppError> {
+    const TRIES: u32 = 60;
+    let _com = ossi_engine::ComScope::enter();
+    for attempt in 1..=TRIES {
+        match commands::clocks::restore(catalog) {
+            Err(error) if error.is_busy() && attempt < TRIES => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            Err(error) => {
+                return Err(AppError::Clocks {
+                    message: error.to_string(),
+                })
+            }
+            Ok(()) => return Ok(()),
+        }
+    }
+    Ok(())
 }
 
 /// 07 §2: 1120 × 720 does not fit above the taskbar at 150 % on a 1080p

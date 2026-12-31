@@ -11,7 +11,7 @@ use super::{
     checked, log_error, ownership, recover_locked, rollback, ApplyError, Context, OpFailure,
     OpSystem, Owner, RestorePoints, Rollback,
 };
-use crate::catalog::{Catalog, OpRead, OpValue, Reboot};
+use crate::catalog::{Catalog, Lifecycle, OpRead, OpValue, Reboot};
 use crate::run::{FailReason, OpPhase, OpSnapshot, Run, RunItem, RunState, UndoRecord, UndoStatus};
 use crate::store::Store;
 
@@ -64,6 +64,7 @@ fn undo_item(
         status,
         released,
         error,
+        after_crash: false,
     };
     let failed = |error: crate::run::OpError| {
         log_error(&item.tweak, &error);
@@ -118,7 +119,10 @@ fn undo_item(
             .and_then(|r| r.iter().find(|read| read.target.place_key() == key))
         {
             Some(read) => {
-                drifted |= read.current != snap.written;
+                // Windows drops a clock offset at every restart. Back at stock
+                // is what undo wants, not someone else's change.
+                let dropped = op.resets_at_restart() && read.current == snap.before;
+                drifted |= read.current != snap.written && !dropped;
                 to_restore.push(snap.clone());
             }
             None if snap.before == OpValue::Absent => {
@@ -292,9 +296,15 @@ pub fn undo(
                     UndoStatus::Restored | UndoStatus::RestoredPendingReboot
                 )
         });
-        if restored {
+        // A retired tweak is never planned, so there is nothing to deselect.
+        let retired = catalog
+            .get(single)
+            .is_some_and(|t| t.lifecycle == Lifecycle::Retired);
+        if restored && !retired {
             let mut prefs = store.preferences()?;
-            if prefs.excluded.insert(single.clone()) {
+            let earlier = prefs.clone();
+            prefs.set(catalog, single, true);
+            if prefs != earlier {
                 store.save_preferences(&prefs)?;
             }
         }

@@ -315,6 +315,10 @@ pub struct UndoRecord {
     #[cfg_attr(feature = "specta", specta(type = Vec<specta_typescript::Number>))]
     pub released: Vec<usize>,
     pub error: Option<OpError>,
+    /// The app turned it off by itself: the graphics driver crashed, or the
+    /// PC went down hard, while it was on (`crate::clocks`).
+    #[serde(default)]
+    pub after_crash: bool,
 }
 
 /// 05 §10.2, plus `ChangedByOthers` for ownership closed by a later run

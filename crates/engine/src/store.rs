@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::UI::Shell::FOLDERID_ProgramData;
 
 use crate::cleanup::CleanupRecord;
+use crate::clocks::ClockState;
 use crate::planner::Preferences;
 use crate::run::{valid_run_id, Run};
 use crate::sys::{acl, shell, token};
@@ -23,6 +24,7 @@ const RUNS: &str = "runs";
 const RUNS_CORRUPT: &str = "runs-corrupt";
 const CLEANUPS: &str = "cleanups";
 const PREFERENCES: &str = "preferences.json";
+const CLOCKS: &str = "clocks.json";
 const LOCK: &str = "apply.lock";
 const UPDATES: &str = "updates";
 /// ERROR_SHARING_VIOLATION: another process holds the lock file.
@@ -358,6 +360,18 @@ impl Store {
 
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), StoreError> {
         write_json(&self.root.join(PREFERENCES), preferences)
+    }
+
+    pub(crate) fn clock_state(&self) -> Result<ClockState, StoreError> {
+        let path = self.root.join(CLOCKS);
+        if !path.exists() {
+            return Ok(ClockState::default());
+        }
+        read_json(&path)
+    }
+
+    pub(crate) fn save_clock_state(&self, state: &ClockState) -> Result<(), StoreError> {
+        write_json(&self.root.join(CLOCKS), state)
     }
 
     /// Reads, validates/updates and writes `preferences.json` once under the

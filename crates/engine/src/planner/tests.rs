@@ -45,6 +45,7 @@ fn target(op: &Operation) -> Target {
 fn other_than(value: &OpValue) -> OpValue {
     match value {
         OpValue::Bool(b) => OpValue::Bool(!b),
+        OpValue::Megahertz(_) => OpValue::Megahertz(0),
         OpValue::Absent => OpValue::Package("Test.App_1.0.0.0_x64__test".into()),
         _ => OpValue::Absent,
     }
@@ -325,6 +326,7 @@ fn deselected_tweaks_and_startup_apps_are_remembered() {
             "background.startup-apps/run-user:Steam".to_owned(),
         ]
         .into(),
+        ..Default::default()
     };
     let plans = build_plans(&scan, &catalog, &prefs);
     let uac = item(&plans.all_in, "comfort.uac.no-prompt").unwrap();
@@ -432,6 +434,51 @@ value = { dword = 1 }
         reason(&plans.all_in, "background.extra"),
         Some(&SkipReason::RequiresMissing("background.base".into()))
     );
+}
+
+const MILD: &str = "gaming.gpu-overclock.mild";
+const HARD: &str = "gaming.gpu-overclock.hard";
+
+#[test]
+fn only_extreme_overclocks_and_optional_tweaks_start_off() {
+    let plans = plans_for("intel_hybrid");
+    assert!(item(&plans.all_in, MILD).is_none());
+    assert!(!plans.extreme_adds_nothing);
+    assert!(item(&plans.extreme, MILD).unwrap().selected);
+    let hard = item(&plans.extreme, HARD).unwrap();
+    assert!(hard.optional && !hard.selected);
+    for all_in in &plans.all_in.items {
+        assert!(item(&plans.extreme, &all_in.tweak).is_some());
+    }
+}
+
+#[test]
+fn choosing_hard_takes_milds_place() {
+    let catalog = Catalog::embedded().unwrap();
+    let mut scan = scan_of(profile("intel_hybrid"), &catalog, false);
+    let mut prefs = Preferences::default();
+    prefs.set(&catalog, HARD, false);
+    assert!(prefs.excluded.is_empty());
+    let plans = build_plans(&scan, &catalog, &prefs);
+    let mild = item(&plans.extreme, MILD).unwrap();
+    assert!(!mild.selected);
+    assert_eq!(mild.replaced_by.as_deref(), Some(HARD));
+    let plan = select(&plans, &catalog, PlanKind::Extreme, &[]).unwrap();
+    assert!(item(&plan, HARD).is_some() && item(&plan, MILD).is_none());
+
+    // Once Hard stands, a new run does not go back to Mild.
+    for state in &mut scan.states {
+        if state.tweak == HARD {
+            state.state = TweakState::Applied;
+        }
+    }
+    let plans = build_plans(&scan, &catalog, &prefs);
+    assert_eq!(
+        reason(&plans.extreme, MILD),
+        Some(&SkipReason::Replaced(HARD.into()))
+    );
+    prefs.set(&catalog, HARD, true);
+    assert!(prefs.included.is_empty());
 }
 
 #[test]

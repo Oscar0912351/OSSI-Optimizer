@@ -7,7 +7,9 @@
 
 mod windows;
 
-pub use self::windows::{restart_now, sign_out_now, RestartError, WindowsMachine, WindowsReopener};
+pub use self::windows::{
+    restart_now, sign_out_now, RestartError, WindowsKeeper, WindowsMachine, WindowsReopener,
+};
 
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -119,6 +121,8 @@ fn read_back(
             .and_then(|(_, r)| r.iter().find(|read| read.target.place_key() == key));
         match found {
             Some(read) if op.matches(read) => {}
+            // Dropped by the restart, not by anyone; `clocks` sets it again.
+            Some(read) if op.resets_at_restart() && read.current == snap.before => {}
             Some(_) if sys.in_progress(op, &snap.target) => reading.in_progress = true,
             Some(_) => reading.changed.push(o),
             None => {
@@ -268,6 +272,7 @@ pub fn confirm(
                 status: UndoStatus::ChangedByOthers,
                 released: reading.changed,
                 error: None,
+                after_crash: false,
             });
             ItemStatus::Reverted
         } else if item.status == ItemStatus::Applied {

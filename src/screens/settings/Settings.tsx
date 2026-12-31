@@ -1,15 +1,10 @@
-import type { PlanKind } from "../../shared/bindings";
+import { PLAN_CHOICES } from "../../shared/format";
 import { en, tweakTitle } from "../../shared/i18n/en";
 import { Avatar, NoAvatar } from "../../shared/ui/Avatar";
 import { ErrorFlag, Group, Loading, Segmented, Sheet, Switch } from "../../shared/ui/parts";
 import { updateBlocked, useFlow } from "../../app/store";
 
 const t = en.settings;
-
-const PLANS: { value: PlanKind; label: string }[] = [
-  { value: "optimized", label: en.plans.optimized },
-  { value: "all_in", label: en.plans.allIn },
-];
 
 /** A deselection is a tweak, or one startup app as `<tweak>/<entry>` (B27). */
 function excludedTitle(id: string): string {
@@ -231,7 +226,7 @@ export function Settings() {
   const setPrefs = useFlow((s) => s.setPrefs);
   const version = useFlow((s) => s.version);
   const update = useFlow((s) => s.update);
-  const changes = useFlow((s) => Object.keys(s.catalog).length);
+  const changes = useFlow((s) => Object.values(s.catalog).filter((t) => !t.retired).length);
   const openExternal = useFlow((s) => s.openExternal);
 
   return (
@@ -253,7 +248,7 @@ export function Settings() {
           <span className="t">{t.firstPlan}</span>
           <span className="b">{t.firstPlanBody}</span>
           <div className="end">
-            <Segmented small label={t.firstPlan} value={prefs.first_plan} options={PLANS} onChange={(first_plan) => void setPrefs({ first_plan })} />
+            <Segmented small label={t.firstPlan} value={prefs.first_plan} options={PLAN_CHOICES} onChange={(first_plan) => void setPrefs({ first_plan })} />
           </div>
         </div>
 

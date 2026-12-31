@@ -395,11 +395,21 @@ fn gpu_driver_settings_round_trip() {
     let mut sys = SystemOps::new(&scan.profile);
     sys.ensure_writable().expect("run elevated");
     let mut tested = 0;
-    for id in ["gaming.nvidia-low-latency.ultra", "gaming.amd-anti-lag.on"] {
+    for id in [
+        "gaming.nvidia-low-latency.ultra",
+        "gaming.amd-anti-lag.on",
+        "gaming.nvidia-smooth-motion.on",
+        "gaming.nvidia-resizable-bar.all-games",
+        "gaming.gpu-overclock.mild",
+    ] {
         for (index, op) in catalog.get(id).unwrap().ops.iter().enumerate() {
             let before: Vec<_> = sys.read(op).unwrap();
             if before.is_empty() {
                 eprintln!("{id} op {index}: no driver or card with the setting here");
+                continue;
+            }
+            if before.iter().any(|r| op.matches(r)) {
+                eprintln!("{id} op {index}: already as wanted, left alone");
                 continue;
             }
             round_trip_any(&mut sys, &format!("{id} op {index}"), op);

@@ -14,7 +14,7 @@ pub use ops::{OpRead, OpValue, Operation, Target};
 pub use validate::{validate, Build, CatalogError, Released, Rule};
 
 /// Raised whenever a tweak is added, retired or changes its metadata.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 5;
 
 /// The areas in plan order (04 §2: "efter område, derefter id").
 pub const AREAS: [&str; 11] = [
@@ -51,10 +51,13 @@ const RELEASED: &str = include_str!("../../catalog/released.json");
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
-    /// In both plans.
+    /// In every plan.
     Optimized,
-    /// Only in All in.
+    /// In All in and Extreme.
     Allin,
+    /// Only in Extreme: can make games or the PC unstable, or trades one
+    /// thing for another.
+    Extreme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +81,8 @@ pub enum Cost {
     Feature,
     Power,
     Stability,
+    /// Adds input lag.
+    Latency,
     Irreversible,
 }
 
@@ -156,6 +161,8 @@ pub struct Tweak {
     pub effective_when: Option<Condition>,
     pub requires: Vec<String>,
     pub replaces: Vec<String>,
+    /// Listed in the plan but off until the user turns it on.
+    pub optional: bool,
     pub reboot: Reboot,
     pub lifecycle: Lifecycle,
     pub sources: Vec<String>,
@@ -201,6 +208,8 @@ struct RawTweak {
     requires: Vec<String>,
     #[serde(default)]
     replaces: Vec<String>,
+    #[serde(default)]
+    optional: bool,
     reboot: Reboot,
     lifecycle: Lifecycle,
     #[serde(default)]
@@ -226,10 +235,12 @@ pub struct TweakInfo {
     pub reboot: Reboot,
     pub requires: Vec<String>,
     pub sources: Vec<String>,
+    /// Never planned again; listed so that old runs can be shown and undone.
+    pub retired: bool,
 }
 
 impl Catalog {
-    /// Every tweak for the UI, in plan order.
+    /// Every tweak for the UI, retired ones included, in plan order.
     pub fn info(&self) -> Vec<TweakInfo> {
         self.tweaks
             .iter()
@@ -242,6 +253,7 @@ impl Catalog {
                 reboot: t.reboot,
                 requires: t.requires.clone(),
                 sources: t.sources.clone(),
+                retired: t.lifecycle == Lifecycle::Retired,
             })
             .collect()
     }
@@ -302,6 +314,7 @@ impl Catalog {
                             effective_when,
                             requires: raw.requires,
                             replaces: raw.replaces,
+                            optional: raw.optional,
                             reboot: raw.reboot,
                             lifecycle: raw.lifecycle,
                             sources: raw.sources,

@@ -143,6 +143,34 @@ pub(crate) fn register(path: &str, xml: &str) -> Result<(), Error> {
     Scheduler::open()?.register(path, xml)
 }
 
+/// Has Windows check a task's XML without creating it.
+#[cfg(test)]
+pub(crate) fn validate(xml: &str) -> Result<(), Error> {
+    use windows::Win32::System::TaskScheduler::TASK_VALIDATE_ONLY;
+    let scheduler = Scheduler::open()?;
+    let (folder, name) = scheduler
+        .folder(r"\OSSI Optimizer - check")?
+        .ok_or_else(|| Error::from(ERROR_PATH_NOT_FOUND.to_hresult()))?;
+    let none = VARIANT::default();
+    // SAFETY: as `register`, but only checked.
+    let checked = unsafe {
+        folder.RegisterTask(
+            &BSTR::from(name),
+            &BSTR::from(xml),
+            TASK_VALIDATE_ONLY.0,
+            &none,
+            &none,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            &none,
+        )
+    };
+    match checked {
+        // Valid gives success and no task, which the bindings call an error.
+        Err(error) if error.code().is_err() => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Deletes a task. `false` when it did not exist.
 pub(crate) fn delete(path: &str) -> Result<bool, Error> {
     Scheduler::open()?.delete(path)

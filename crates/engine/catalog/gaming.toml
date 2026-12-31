@@ -151,3 +151,111 @@ sources = [
 type = "radeon_setting"
 setting = "anti_lag"
 enabled = true
+
+# Extreme: clock offsets on top of what the card already boosts to, through
+# NVIDIA's own management library. The power, heat and voltage limits stand.
+# Windows drops them at every restart; `crates/engine/src/clocks.rs` sets
+# them again, and turns them off after a crash.
+[[tweak]]
+id = "gaming.gpu-overclock.mild"
+tier = "extreme"
+group = "performance"
+costs = ["stability", "power"]
+evidence = "B"
+test = "plan/research/gaming.gpu-overclock.mild.md"
+effect = "documented"
+applies_when = "any(gpus, vendor == \"nvidia\") and not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://docs.nvidia.com/deploy/nvml-api/group__nvmlDeviceCommands.html",
+    "https://www.tomshardware.com/how-to/overclock-graphics-card-gpu",
+    "https://www.techpowerup.com/review/pny-geforce-rtx-4070/41.html",
+]
+
+[[tweak.op]]
+type = "gpu_clock"
+domain = "core"
+offset_mhz = 100
+
+[[tweak.op]]
+type = "gpu_clock"
+domain = "memory"
+offset_mhz = 1000
+
+[[tweak]]
+id = "gaming.gpu-overclock.hard"
+tier = "extreme"
+optional = true
+group = "performance"
+costs = ["stability", "power"]
+evidence = "B"
+test = "plan/research/gaming.gpu-overclock.hard.md"
+effect = "documented"
+applies_when = "any(gpus, vendor == \"nvidia\") and not environment.virtual_machine"
+replaces = ["gaming.gpu-overclock.mild"]
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://docs.nvidia.com/deploy/nvml-api/group__nvmlDeviceCommands.html",
+    "https://www.thefpsreview.com/2023/04/19/overclocking-nvidia-geforce-rtx-4070-founders-edition/",
+    "https://www.techpowerup.com/review/pny-geforce-rtx-4070/41.html",
+]
+
+[[tweak.op]]
+type = "gpu_clock"
+domain = "core"
+offset_mhz = 175
+
+[[tweak.op]]
+type = "gpu_clock"
+domain = "memory"
+offset_mhz = 2000
+
+# NVIDIA Smooth Motion for every game, as the NVIDIA app sets it per game.
+# RTX 40 and newer.
+[[tweak]]
+id = "gaming.nvidia-smooth-motion.on"
+tier = "extreme"
+optional = true
+group = "performance"
+costs = ["latency"]
+evidence = "B"
+test = "plan/research/gaming.nvidia-smooth-motion.on.md"
+effect = "documented"
+applies_when = "any(gpus, frame_generation) and not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://www.pcgamer.com/hardware/graphics-cards/rtx-40-series-graphics-cards-can-now-enable-frame-generation-in-unsupported-games-via-the-drivers-up-to-a-44-percent-fps-improvement-in-my-initial-tests",
+    "https://github.com/Orbmu2k/nvidiaProfileInspector",
+]
+
+[[tweak.op]]
+type = "nvidia_setting"
+setting = "smooth_motion"
+value = 1
+
+# Resizable BAR in every game, not only the ones on NVIDIA's list. Only
+# where the firmware has it on.
+[[tweak]]
+id = "gaming.nvidia-resizable-bar.all-games"
+tier = "extreme"
+optional = true
+group = "performance"
+costs = ["stability"]
+evidence = "B"
+test = "plan/research/gaming.nvidia-resizable-bar.all-games.md"
+effect = "documented"
+applies_when = "any(gpus, vendor == \"nvidia\") and not environment.virtual_machine"
+reboot = "none"
+lifecycle = "active"
+sources = [
+    "https://www.techpowerup.com/351936/resizable-bar-control-options-are-coming-to-nvidia-app",
+    "https://github.com/Orbmu2k/nvidiaProfileInspector",
+]
+
+[[tweak.op]]
+type = "nvidia_setting"
+setting = "resizable_bar"
+value = 2

@@ -1,19 +1,14 @@
 import { useState } from "react";
 import type { PlanItem_Serialize, PlanKind, ScanResult_Serialize, Skipped, StartupEntry_Serialize, Warning } from "../../shared/bindings";
-import { hardwareLine, planName, windowsName } from "../../shared/format";
+import { hardwareLine, PLAN_CHOICES, planName, windowsName } from "../../shared/format";
 import { en, tweakTitle } from "../../shared/i18n/en";
 import { Arrow } from "../../shared/ui/icons";
 import { Dot, ErrorFlag, Facts, Group, Segmented, Sheet, Switch, Under } from "../../shared/ui/parts";
 import { useFlow, type Screen } from "../../app/store";
 import { Details } from "./Details";
-import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planOutcome, settingCount, skipHeading } from "./planText";
+import { changeCount, costTag, findingText, isBlockedByTamper, isRedCost, planOf, planOutcome, settingCount, skipHeading } from "./planText";
 
 type PlanScreen = Extract<Screen, { name: "plan_ready" }>;
-
-const KINDS: { value: PlanKind; label: string }[] = [
-  { value: "optimized", label: en.plans.optimized },
-  { value: "all_in", label: en.plans.allIn },
-];
 
 function warningText(warning: Warning): string {
   return warning.warning === "managed" ? en.warnings.managed : en.warnings.rebootPending;
@@ -26,7 +21,7 @@ function specLine(scan: ScanResult_Serialize): string {
 
 /**
  * 07 §5.4, 07b §10.2: the dial shows the chosen plan, one segment per change.
- * Optimized applies in one click, All in asks first (04 §8).
+ * Optimized applies in one click, the others ask first (04 §8).
  */
 export function Plans({ screen }: { screen: PlanScreen }) {
   const setPlansView = useFlow((s) => s.setPlansView);
@@ -36,13 +31,13 @@ export function Plans({ screen }: { screen: PlanScreen }) {
   const measure = useFlow((s) => s.prefs.measure);
   const setPrefs = useFlow((s) => s.setPrefs);
   const kind = screen.view;
-  const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
-  const outcome = planOutcome(plan, kind, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
+  const plan = planOf(screen.plans, kind);
+  const outcome = planOutcome(screen.plans, kind);
   const blocked = outcome.empty || screen.saving || screen.stale || excludedSaving;
   return (
     <>
       <Under>
-        <Segmented label={en.plans.choose} value={kind} options={KINDS} onChange={setPlansView} />
+        <Segmented label={en.plans.choose} value={kind} options={PLAN_CHOICES} onChange={setPlansView} />
         <Facts facts={outcome.facts} />
         {!outcome.empty && (
           <div className="measure-opt">
@@ -73,6 +68,8 @@ function uncheckedIds(items: PlanItem_Serialize[], catalogRequires: (id: string)
   const unselected = new Set(items.filter((i) => !i.selected).map((i) => i.tweak));
   const ids: string[] = [];
   for (const item of items) {
+    // Off by default, or off because another choice is on: not unchecked.
+    if (!item.selected && (item.optional || item.replaced_by)) continue;
     const byRequirement = !item.selected && catalogRequires(item.tweak).some((q) => unselected.has(q));
     if (!item.selected && !byRequirement && !item.changes.some((c) => c.id)) ids.push(item.tweak);
     for (const change of item.changes) if (change.id && !change.selected) ids.push(change.id);
@@ -84,8 +81,8 @@ function PlanSheet({ screen, kind }: { screen: PlanScreen; kind: PlanKind }) {
   const scanThisPc = useFlow((s) => s.scanThisPc);
   const refreshPlan = useFlow((s) => s.refreshPlan);
   const [showSkipped, setShowSkipped] = useState(false);
-  const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
-  const outcome = planOutcome(plan, kind, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
+  const plan = planOf(screen.plans, kind);
+  const outcome = planOutcome(screen.plans, kind);
   const left = plan.skipped.length + screen.plans.checklist.length;
   return (
     <Sheet
@@ -163,10 +160,14 @@ function Changes({
   const setExcluded = useFlow((s) => s.setExcluded);
   const catalog = useFlow((s) => s.catalog);
   const [open, setOpen] = useState<string | null>(null);
-  const plan = kind === "optimized" ? screen.plans.optimized : screen.plans.all_in;
-  const performance = plan.items.filter((i) => i.group === "performance");
-  const privacy = plan.items.filter((i) => i.group === "privacy");
-  const comfort = plan.items.filter((i) => i.group === "comfort");
+  const plan = planOf(screen.plans, kind);
+  // What only Extreme has comes first, with what is on by default at the top.
+  const milder = new Set(screen.plans.all_in.items.map((i) => i.tweak));
+  const added = kind === "extreme" ? plan.items.filter((i) => !milder.has(i.tweak)).sort((a, b) => Number(a.optional) - Number(b.optional)) : [];
+  const rest = plan.items.filter((i) => !added.includes(i));
+  const performance = rest.filter((i) => i.group === "performance");
+  const privacy = rest.filter((i) => i.group === "privacy");
+  const comfort = rest.filter((i) => i.group === "comfort");
   const unchecked = uncheckedIds(plan.items, (id) => catalog[id]?.requires ?? []);
   const row = (item: PlanItem_Serialize) => (
     <Row key={item.tweak} item={item} items={plan.items} screen={screen} open={open === item.tweak} onToggle={() => setOpen(open === item.tweak ? null : item.tweak)} />
@@ -192,6 +193,8 @@ function Changes({
           )}
         </div>
       )}
+      {added.length > 0 && <Group title={en.plans.onlyExtreme} note={en.plans.groupCount(settingCount(added), changeCount(added))} />}
+      {added.map(row)}
       {performance.length > 0 && (
         <Group title={en.plans.performance} note={en.plans.groupCount(settingCount(performance), changeCount(performance))} />
       )}
@@ -269,8 +272,8 @@ function Row({ item, items, screen, open, onToggle }: { item: PlanItem_Serialize
           {title}
         </button>
         <span className={red ? "tag red num" : "tag num"}>{tagParts.join(" · ")}</span>
-        <Switch on={item.selected} label={title} disabled={screen.saving || requirement !== undefined} onChange={toggleAll} />
-        <span className="b">{requirement ? en.inspect.requires(tweakTitle(requirement)) : en.tweaks[item.tweak]?.body}</span>
+        <Switch on={item.selected} label={title} disabled={screen.saving || requirement !== undefined || !!item.replaced_by} onChange={toggleAll} />
+        <span className="b">{item.replaced_by ? en.inspect.offBecause(tweakTitle(item.replaced_by)) : requirement ? en.inspect.requires(tweakTitle(requirement)) : en.tweaks[item.tweak]?.body}</span>
         {open && <Details item={item} profile={screen.scan.profile} />}
       </div>
       {entries.map((change) => {

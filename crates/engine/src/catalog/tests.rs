@@ -154,7 +154,17 @@ fn the_embedded_catalogue_keeps_every_rule() {
     ] {
         assert!(catalog.get(id).is_some(), "{id} is missing");
     }
-    assert_eq!(catalog.tweaks.len(), 62);
+    assert_eq!(catalog.plannable().count(), 66);
+    // Retired, kept so that old runs can be undone (05 §5.3).
+    for id in [
+        "background.delivery-optimization.no-peering",
+        "background.diagnostic-data.required",
+        "security.cpu-mitigations.off",
+    ] {
+        let lifecycle = catalog.get(id).map(|t| t.lifecycle);
+        assert_eq!(lifecycle, Some(Lifecycle::Retired), "{id}");
+    }
+    assert_eq!(catalog.tweaks.len(), 69);
     // B47: privacy is its own group, in its own area, and nothing else is.
     for tweak in &catalog.tweaks {
         assert_eq!(
@@ -165,8 +175,7 @@ fn the_embedded_catalogue_keeps_every_rule() {
         );
     }
     assert!(catalog
-        .tweaks
-        .iter()
+        .plannable()
         .all(|t| t.lifecycle == Lifecycle::Active));
     // 09 fase 6 DoD: a release build keeps every rule.
     assert!(validate(&catalog, &Released::default(), Build::Release).is_ok());

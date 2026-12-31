@@ -26,6 +26,7 @@ import {
   buildSingleUndoResult,
   buildWaitingRun,
   type ScenarioId,
+  OPTIONAL_IDS,
 } from "./fixtures";
 
 interface RecordedCall {
@@ -36,6 +37,8 @@ interface RecordedCall {
 type MeasureMode = "ok" | "disturbed" | "cancelled" | "fail";
 
 interface Faults {
+  /** The next call of this command finds the engine busy. */
+  busyOnce: "scan" | "measure" | "apply" | null;
   failSaveOnce: boolean;
   lostSaveReplyOnce: boolean;
   failRefreshOnce: boolean;
@@ -93,6 +96,7 @@ const initialExcluded = new Set<string>(
 
 const calls: RecordedCall[] = [];
 const faults: Faults = {
+  busyOnce: null,
   failSaveOnce: params.get("failSave") === "1",
   lostSaveReplyOnce: params.get("lostSaveReply") === "1",
   failRefreshOnce: params.get("failRefresh") === "1",
@@ -170,9 +174,15 @@ mockWindows("main");
 mockIPC(
   async (cmd, args) => {
     calls.push({ cmd, args });
+    if (faults.busyOnce === cmd) {
+      faults.busyOnce = null;
+      return commandError({ kind: "task_running" });
+    }
     switch (cmd) {
       case "launch_run":
         return lastRun && lastRun.state === "pending_reboot" ? lastRun.id : null;
+      case "clocks_turned_off":
+        return [];
       case "startup_check":
         if (startMode === "waiting") {
           return { state: "waiting", os: OS_INFO, run: buildWaitingRun(), quarantined: [] };
@@ -256,7 +266,11 @@ mockIPC(
           });
         }
         for (const id of ids) {
-          if (excluded) initialExcluded.add(id);
+          // An optional change is off by default; what is kept is that it is on.
+          if (OPTIONAL_IDS.has(id)) {
+            if (excluded) initialExcluded.delete(`+${id}`);
+            else initialExcluded.add(`+${id}`);
+          } else if (excluded) initialExcluded.add(id);
           else initialExcluded.delete(id);
         }
         beforeBaseline = null;
@@ -265,7 +279,7 @@ mockIPC(
           faults.lostSaveReplyOnce = false;
           return commandError({ kind: "internal", message: "lost IPC reply after commit" });
         }
-        return [...initialExcluded].sort();
+        return [...initialExcluded].filter((id) => !id.startsWith("+")).sort();
       }
       case "apply": {
         const { kind, revision, withMeasurement } = args as {
@@ -283,7 +297,7 @@ mockIPC(
           await new Promise((resolve) => setTimeout(resolve, faults.delayApplyMs));
         }
         const plans = buildScenarioPlans(scenario, initialExcluded);
-        const current = kind === "optimized" ? plans.optimized : plans.all_in;
+        const current = plans[kind];
         if (current.revision !== revision) {
           return commandError({
             kind: "apply",
@@ -373,7 +387,7 @@ mockIPC(
           if (lastRun && lastRun.id === run) {
             lastRun = {
               ...lastRun,
-              undo: [...lastRun.undo, { at: "2026-01-16T10:00:00Z", tweak: target, status: "restored", released: [0], error: null }],
+              undo: [...lastRun.undo, { at: "2026-01-16T10:00:00Z", tweak: target, status: "restored", released: [0], error: null, after_crash: false }],
             };
           }
           savePersisted();
@@ -392,6 +406,7 @@ mockIPC(
                 status: "restored" as const,
                 released: [0],
                 error: null,
+                after_crash: false,
               })),
             ],
           };

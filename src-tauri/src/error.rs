@@ -12,6 +12,9 @@ pub enum AppError {
     /// The embedded catalogue breaks its own rules; nothing may run.
     #[error("the tweak catalogue is invalid: {errors}")]
     Catalog { errors: String },
+    /// The sign-in task could not set the overclock.
+    #[error("{message}")]
+    Clocks { message: String },
 }
 
 impl AppError {
@@ -20,6 +23,7 @@ impl AppError {
         match self {
             Self::Tauri { .. } => "tauri",
             Self::Catalog { .. } => "catalog",
+            Self::Clocks { .. } => "clocks",
         }
     }
 

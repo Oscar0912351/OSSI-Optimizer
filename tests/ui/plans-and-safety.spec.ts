@@ -377,3 +377,38 @@ test("privacy has its own group and the new change types read in plain words", a
   await expect(service).toContainText("Turned off");
   await expect(service).toContainText("Windows service · WSearch");
 });
+
+test("a busy engine leaves the screen as it was and says so", async ({ page }) => {
+  const busy = (cmd: "scan" | "measure" | "apply") => page.evaluate((c) => (window.__OSSI_TEST__!.faults.busyOnce = c), cmd);
+  const notice = page.getByText("Another task is still running. Wait for it to finish.");
+  const failed = page.getByText("Something went wrong");
+
+  await page.goto("/tests/ui/harness.html?scenario=four-offered");
+  const scanButton = page.getByRole("button", { name: "Scan this PC" });
+  await expect(scanButton).toBeVisible();
+  await busy("scan");
+  await scanButton.click();
+  await expect(notice).toBeVisible();
+  await expect(scanButton).toBeVisible();
+  await expect(failed).toHaveCount(0);
+
+  await scanButton.click();
+  const plan = page.getByRole("radiogroup", { name: "Plan" });
+  await expect(plan).toBeVisible();
+  for (const cmd of ["scan", "apply"] as const) {
+    await busy(cmd);
+    await page.getByRole("button", { name: cmd === "scan" ? "Scan again" : "Apply Optimized" }).click();
+    await expect(notice.last()).toBeVisible();
+    await expect(plan).toBeVisible();
+    await expect(page.locator("button.cta")).toBeEnabled();
+    await expect(failed).toHaveCount(0);
+  }
+});
+
+test("a busy engine at the before measurement goes back to the plan", async ({ page }) => {
+  await openAndScan(page, "scenario=four-offered&measure=1");
+  await page.evaluate(() => (window.__OSSI_TEST__!.faults.busyOnce = "measure"));
+  await page.getByRole("button", { name: "Apply Optimized" }).click();
+  await expect(page.getByText("Another task is still running. Wait for it to finish.")).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Plan" })).toBeVisible();
+});

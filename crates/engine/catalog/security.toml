@@ -120,3 +120,34 @@ hive = "machine"
 key = 'SYSTEM\CurrentControlSet\Control\BitLocker'
 name = "PreventDeviceEncryption"
 value = { dword = 1 }
+
+# Retired (05 §5.3): taken out of the plans in the 2026-12-06 research, kept so
+# that runs which applied it can still be undone. Never change the operations.
+[[tweak]]
+id = "security.cpu-mitigations.off"
+tier = "allin"
+group = "performance"
+costs = ["security"]
+evidence = "B"
+effect = "documented"
+test = "plan/research/security.cpu-mitigations.off.md"
+reboot = "required"
+lifecycle = "retired"
+sources = [
+    "https://support.microsoft.com/en-us/servicing/os/windows/2019/11/kb4073119-windows-client-guidance-for-it-pros-to-protect-against-silicon-based-microarchitectural-an",
+    "https://www.microsoft.com/en-us/security/blog/2018/01/09/understanding-the-performance-impact-of-spectre-and-meltdown-mitigations-on-windows-systems/",
+]
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+name = "FeatureSettingsOverride"
+value = { dword = 3 }
+
+[[tweak.op]]
+type = "registry_value"
+hive = "machine"
+key = 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+name = "FeatureSettingsOverrideMask"
+value = { dword = 3 }

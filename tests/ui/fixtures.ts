@@ -182,6 +182,8 @@ function regItem(
     tweak,
     group,
     selected: true,
+    optional: false,
+    replaced_by: null,
     costs,
     reboot,
     effect: "documented",
@@ -210,6 +212,8 @@ export const STARTUP_ITEM: PlanItem_Serialize = {
   tweak: "background.startup-apps",
   group: "comfort",
   selected: true,
+  optional: false,
+  replaced_by: null,
   costs: ["feature"],
   reboot: "sign_out",
   effect: "measured",
@@ -295,8 +299,46 @@ export const SEARCH_INDEXING_ITEM: PlanItem_Serialize = {
   ],
 };
 
+function overclockItem(level: "mild" | "hard", core: number, memory: number): PlanItem_Serialize {
+  const change = (domain: "core" | "memory", mhz: number) => ({
+    target: { type: "gpu_clock" as const, uuid: "GPU-test", name: { known: "NVIDIA GeForce RTX 4070" }, domain },
+    current: { kind: "megahertz" as const, value: 0 },
+    desired: { kind: "megahertz" as const, value: mhz },
+    id: null,
+    selected: true,
+  });
+  return {
+    ...regItem(`gaming.gpu-overclock.${level}`, "performance", ["stability", "power"]),
+    evidence: "B",
+    optional: level === "hard",
+    changes: [change("core", core), change("memory", memory)],
+  };
+}
+
+function driverItem(tweak: string, cost: Cost, setting: "smooth_motion" | "resizable_bar", before: number, after: number): PlanItem_Serialize {
+  return {
+    ...regItem(tweak, "performance", [cost]),
+    evidence: "B",
+    optional: true,
+    changes: [
+      { target: { type: "nvidia_profile", setting }, current: { kind: "dword", value: before }, desired: { kind: "dword", value: after }, id: null, selected: true },
+    ],
+  };
+}
+
+const HARD = "gaming.gpu-overclock.hard";
+
+export const EXTREME_ITEMS: PlanItem_Serialize[] = [
+  overclockItem("hard", 175, 2000),
+  overclockItem("mild", 100, 1000),
+  driverItem("gaming.nvidia-resizable-bar.all-games", "stability", "resizable_bar", 1, 2),
+  driverItem("gaming.nvidia-smooth-motion.on", "latency", "smooth_motion", 0, 1),
+];
+
+export const OPTIONAL_IDS = new Set(EXTREME_ITEMS.filter((i) => i.optional).map((i) => i.tweak));
+
 export const CATALOG_INFO: TweakInfo[] = [
-  ...[...FOUR_OFFERED_ITEMS, ...REVIEW_ITEMS, SEARCH_INDEXING_ITEM].map((item) => ({
+  ...[...FOUR_OFFERED_ITEMS, ...REVIEW_ITEMS, SEARCH_INDEXING_ITEM, ...EXTREME_ITEMS].map((item) => ({
     id: item.tweak,
     group: item.group,
     costs: item.costs,
@@ -305,6 +347,7 @@ export const CATALOG_INFO: TweakInfo[] = [
     reboot: item.reboot,
     requires: [],
     sources: ["https://learn.microsoft.com/en-us/windows/"],
+    retired: false,
   })),
   {
     id: STARTUP_ITEM.tweak,
@@ -315,6 +358,7 @@ export const CATALOG_INFO: TweakInfo[] = [
     reboot: STARTUP_ITEM.reboot,
     requires: [],
     sources: ["https://learn.microsoft.com/en-us/windows/"],
+    retired: false,
   },
 ];
 
@@ -362,7 +406,10 @@ export function buildPlanWithExclusions(
   skipped: Skipped[],
   excluded: Set<string>,
 ): Plan_Serialize {
+  const hardOn = excluded.has(`+${HARD}`) && rawItems.some((i) => i.tweak === HARD);
   const items = rawItems.map((item) => {
+    const replaced_by = hardOn && item.tweak === "gaming.gpu-overclock.mild" ? HARD : null;
+    if (item.optional || replaced_by) return { ...item, replaced_by, selected: excluded.has(`+${item.tweak}`) && !replaced_by };
     const changes = item.changes.map((c) => ({
       ...c,
       selected: c.id ? !excluded.has(c.id) : !excluded.has(item.tweak),
@@ -441,6 +488,8 @@ export function buildScenarioPlans(scenario: ScenarioId, excluded: Set<string>):
 
   const optimized = buildPlanWithExclusions("optimized", optimizedItems, optimizedSkipped, excluded);
   const all_in = buildPlanWithExclusions("all_in", [...optimizedItems, ...allInExtra], optimizedSkipped, excluded);
+  const extremeExtra = scenario === "catalog-review" || scenario === "four-offered" ? EXTREME_ITEMS : [];
+  const extreme = buildPlanWithExclusions("extreme", [...optimizedItems, ...allInExtra, ...extremeExtra], optimizedSkipped, excluded);
   const optIds = new Set(optimized.items.map((i) => i.tweak));
   const allIds = new Set(all_in.items.map((i) => i.tweak));
   const all_in_adds_nothing = optIds.size === allIds.size && [...optIds].every((id) => allIds.has(id));
@@ -451,6 +500,8 @@ export function buildScenarioPlans(scenario: ScenarioId, excluded: Set<string>):
     optimized,
     all_in,
     all_in_adds_nothing,
+    extreme,
+    extreme_adds_nothing: extremeExtra.length === 0,
     checklist,
   };
 }
@@ -643,8 +694,8 @@ export function buildIssueHistoryReport(): RunReport_Serialize {
       after: buildMeasurement("after", "ok"),
     },
     undo: [
-      { at: "2026-01-16T09:00:00Z", tweak: "gaming.hags.on", status: "drifted", released: [], error: null },
-      { at: "2026-01-16T09:05:00Z", tweak: "power.plan.performance", status: "restored", released: [0], error: null },
+      { at: "2026-01-16T09:00:00Z", tweak: "gaming.hags.on", status: "drifted", released: [], error: null, after_crash: false },
+      { at: "2026-01-16T09:05:00Z", tweak: "power.plan.performance", status: "restored", released: [0], error: null, after_crash: false },
     ],
     confirmed_at: "2026-01-15T10:01:04Z",
     reopen: null,

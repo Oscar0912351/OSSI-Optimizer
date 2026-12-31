@@ -149,7 +149,9 @@ function ItemRow({ report, item }: { report: RunReport_Serialize; item: RunItem_
   const targets = item.snapshot?.ops.length ?? 0;
   const title = tweakTitle(item.tweak);
   const status = undone
-    ? undone === "restored"
+    ? run.undo.some((u) => u.tweak === item.tweak && u.after_crash)
+      ? en.status.offAfterCrash
+      : undone === "restored"
       ? en.status.undone
       : en.status.undonePending
     : drifted
@@ -398,7 +400,7 @@ export function Report({ report, context }: Props) {
                   <ItemRow key={item.tweak} report={report} item={item} />
                 ))}
               </ul>
-              {group.key === "undone" && (
+              {group.key === "undone" && group.items.some((i) => !catalog[i.tweak]?.retired) && (
                 <p className="note">
                   {en.report.undoneExcludedNote}
                   <button className="link" onClick={() => void openTab("settings")}>

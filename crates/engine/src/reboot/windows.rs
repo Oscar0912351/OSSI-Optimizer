@@ -18,6 +18,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use super::{Machine, Refusal, Reopener};
+use crate::clocks::{Keeper, CRASHES};
 use crate::measure::boot::{from_filetime, kernel_boots};
 use crate::profile::user::interactive_user;
 use crate::profile::{failed, ProbeResult, UnknownReason};
@@ -28,6 +29,9 @@ use crate::sys::{acl, tasks, wide};
 /// The task's full path. One task at most, because only one run can wait
 /// for a restart (05 §3).
 pub const TASK: &str = r"\OSSI Optimizer - finish after restart";
+
+/// The task behind an overclock. The uninstaller removes it by this name.
+pub const CLOCK_TASK: &str = r"\OSSI Optimizer - overclock";
 
 /// Reads from this machine.
 #[derive(Debug, Default)]
@@ -166,27 +170,108 @@ pub(crate) fn task_xml(
     )
 }
 
+/// The signed-in user's SID and the program file, when a task may start it
+/// elevated for them.
+fn task_owner() -> Result<(String, String), Refusal> {
+    let user = interactive_user()
+        .map_err(|r| refuse(ReopenState::Failed, format!("the signed-in user: {r}")))?;
+    let process = process_user_sid()
+        .map_err(|r| refuse(ReopenState::Failed, format!("the process user: {r}")))?;
+    if !user.sid.eq_ignore_ascii_case(&process) {
+        // A task for the signed-in user cannot start elevated for them,
+        // and one for the other account would not run at their sign-in.
+        return Err(refuse(
+            ReopenState::OtherAccount,
+            "UAC was approved with another account than the signed-in user's",
+        ));
+    }
+    Ok((user.sid, protected_exe()?.to_string_lossy().into_owned()))
+}
+
+/// The overclock task: at the sign-in of this user, when Windows wakes, and
+/// when the graphics driver crashes. Stays until the overclock is undone.
+pub(crate) fn clock_task_xml(user_sid: &str, command: &str, arguments: &str) -> String {
+    let user = xml_text(user_sid);
+    let event = |query: &str| {
+        let list = format!(
+            "<QueryList><Query Id=\"0\" Path=\"System\"><Select Path=\"System\">{query}</Select></Query></QueryList>"
+        );
+        format!(
+            "<EventTrigger><Enabled>true</Enabled><Subscription>{}</Subscription></EventTrigger>",
+            xml_text(&list)
+        )
+    };
+    let crash = event(CRASHES);
+    let woke =
+        event("*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]");
+    format!(
+        r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>OSSI Optimizer</Author>
+    <Description>Sets the graphics card overclock again after a restart, and turns it off if the graphics driver crashes. Removed when the overclock is undone.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+    {crash}
+    {woke}
+  </Triggers>
+  <Principals>
+    <Principal id="User">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="User">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#,
+        xml_text(command),
+        xml_text(arguments)
+    )
+}
+
+/// Creates the overclock task (`crate::clocks`).
+pub struct WindowsKeeper {
+    /// What makes this program only set the clocks and stop.
+    arguments: &'static str,
+}
+
+impl WindowsKeeper {
+    pub fn new(arguments: &'static str) -> Self {
+        Self { arguments }
+    }
+}
+
+impl Keeper for WindowsKeeper {
+    fn keep(&mut self) -> Result<(), Refusal> {
+        let (sid, exe) = task_owner()?;
+        tasks::register(CLOCK_TASK, &clock_task_xml(&sid, &exe, self.arguments))
+            .map_err(|e| refuse(ReopenState::Failed, e.to_string()))
+    }
+
+    fn remove(&mut self) -> Result<bool, String> {
+        tasks::delete(CLOCK_TASK).map_err(|e| e.to_string())
+    }
+}
+
 impl Reopener for WindowsReopener {
     fn schedule(&mut self, run: &str, expires: OffsetDateTime) -> Result<(), Refusal> {
-        let user = interactive_user()
-            .map_err(|r| refuse(ReopenState::Failed, format!("the signed-in user: {r}")))?;
-        let process = process_user_sid()
-            .map_err(|r| refuse(ReopenState::Failed, format!("the process user: {r}")))?;
-        if !user.sid.eq_ignore_ascii_case(&process) {
-            // A task for the signed-in user cannot start elevated for them,
-            // and one for the other account would not run at their sign-in.
-            return Err(refuse(
-                ReopenState::OtherAccount,
-                "UAC was approved with another account than the signed-in user's",
-            ));
-        }
-        let exe = protected_exe()?;
-        let xml = task_xml(
-            &user.sid,
-            &exe.to_string_lossy(),
-            &(self.arguments)(run),
-            expires,
-        );
+        let (sid, exe) = task_owner()?;
+        let xml = task_xml(&sid, &exe, &(self.arguments)(run), expires);
         tasks::register(TASK, &xml).map_err(|e| refuse(ReopenState::Failed, e.to_string()))
     }
 
@@ -269,6 +354,20 @@ mod tests {
         assert!(xml.contains(r"<Command>C:\Program Files\OSSI &amp; Co\ossi-opt.exe</Command>"));
         assert!(xml.contains("<Arguments>resume 0123456789abcdef</Arguments>"));
         assert!(!xml.contains("<Password"));
+    }
+
+    /// Checked by Windows itself; no task is created.
+    #[test]
+    fn windows_accepts_the_overclock_task() {
+        let _com = crate::ComScope::enter();
+        let xml = clock_task_xml(
+            &process_user_sid().unwrap(),
+            r"C:\Program Files\OSSI & Co\app.exe",
+            "--clocks",
+        );
+        tasks::validate(&xml).unwrap();
+        let broken = xml.replace("LogonTrigger", "NoSuchTrigger");
+        assert!(tasks::validate(&broken).is_err());
     }
 
     /// Reads only: Windows' own program files are protected, and the test

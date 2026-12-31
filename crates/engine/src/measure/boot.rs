@@ -72,7 +72,7 @@ pub(crate) fn from_filetime(filetime: u64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp_nanos((i128::from(filetime) - UNIX_EPOCH) * 100).ok()
 }
 
-fn time_at(values: &[Value], index: usize) -> Option<OffsetDateTime> {
+pub(crate) fn time_at(values: &[Value], index: usize) -> Option<OffsetDateTime> {
     match values.get(index) {
         Some(Value::FileTime(filetime)) => from_filetime(*filetime),
         _ => None,

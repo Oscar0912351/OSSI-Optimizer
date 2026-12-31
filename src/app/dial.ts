@@ -3,7 +3,7 @@ import { appSize, duration, planName } from "../shared/format";
 import { en } from "../shared/i18n/en";
 import type { DialModel, Seg } from "../shared/ui/Dial";
 import { bucketOf, reportSummary } from "../screens/report/status";
-import { planOutcome } from "../screens/plans/planText";
+import { planOf, planOutcome } from "../screens/plans/planText";
 import { impactSeg, sortEntries } from "../screens/startup/Startup";
 import { cleanupName, freed, isClean, itemSeg, outcomeSeg, selectedBytes } from "../screens/cleanup/Cleanup";
 import { pointName, pointSeg } from "../screens/restore/Restore";
@@ -362,8 +362,8 @@ function screenDial(screen: Screen, scanThisPc: () => void): DialModel {
       return countdownDial(en.measure.title, screen.progress, 30, 30);
     }
     case "plan_ready": {
-      const plan = screen.view === "optimized" ? screen.plans.optimized : screen.plans.all_in;
-      const outcome = planOutcome(plan, screen.view, screen.plans.all_in_adds_nothing, screen.plans.checklist.length);
+      const plan = planOf(screen.plans, screen.view);
+      const outcome = planOutcome(screen.plans, screen.view);
       const settings = plan.summary.count;
       const unit = outcome.kind === "none_selected" ? en.plans.selectedSettings(settings) : en.plans.settings(settings);
       const dialLabel = outcome.empty
