@@ -1,6 +1,44 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1798679190,
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Extreme can turn on Smooth Motion and Resizable BAR for every game on supported NVIDIA cards. Both are off until you choose them."
+      },
+      {
+        "kind": "new",
+        "text": "There is a third plan, Extreme. It takes everything in All in and adds changes that can make games or the PC unstable. It is at your own risk, and everything it adds can be undone."
+      },
+      {
+        "kind": "new",
+        "text": "Extreme can overclock an NVIDIA graphics card, mildly or hard. The overclock is set again when you sign in, and turned off if the graphics driver crashes."
+      },
+      {
+        "kind": "improved",
+        "text": "Memory Integrity off now says that Valorant and FACEIT can refuse to start without it."
+      },
+      {
+        "kind": "fixed",
+        "text": "Starting a scan or applying a plan while another task is running no longer shows an error screen. You stay where you were and get a short notice."
+      },
+      {
+        "kind": "fixed",
+        "text": "Startup apps without an icon now show the first letter of their name instead of a question mark."
+      },
+      {
+        "kind": "fixed",
+        "text": "The Startup list is up to date right after you apply or undo changes."
+      },
+      {
+        "kind": "fixed",
+        "text": "Three changes from an earlier catalogue version (Delivery Optimization peering, diagnostic data and CPU mitigations) can be undone again."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1798422592,
     "changes": [
       {
