@@ -1,6 +1,20 @@
 [
   {
     "version": "0.1.0",
+    "buildId": 1798854754,
+    "changes": [
+      {
+        "kind": "new",
+        "text": "Sign in through OSSI Central with a passkey, including Windows Hello."
+      },
+      {
+        "kind": "improved",
+        "text": "The window you see while an update installs is now the dial from the app. It shows which of the three steps is under way and stays until the app is open again."
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
     "buildId": 1798679190,
     "changes": [
       {
