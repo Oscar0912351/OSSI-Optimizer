@@ -47,7 +47,15 @@ if ($installedOk) {
 # A build run from elsewhere is replaced by the installed one once it exists.
 $target = if (Test-Path -LiteralPath $installed) { $installed } else { $current }
 try {
-    Start-Process -FilePath $target -ErrorAction Stop
+    $app = Start-Process -FilePath $target -PassThru -ErrorAction Stop
+    # The dial stays until the app's own window is up, so the screen is never
+    # empty in between. The update is over either way: at most eight seconds.
+    $until = (Get-Date).AddSeconds(8)
+    while ($app -and (Get-Date) -lt $until) {
+        $app.Refresh()
+        if ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 100
+    }
 } catch {
     Set-Stage 'reopenFailed'
     Start-Sleep -Seconds 5

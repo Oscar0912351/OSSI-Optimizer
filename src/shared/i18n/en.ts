@@ -998,6 +998,7 @@ export const en = {
     termsTitle: "Updated terms",
     termsBody: "The Terms and Privacy Policy for OSSI have changed. Accept them to sign in.",
     accept: "Accept and sign in",
+    passkey: "Use a passkey in your browser",
     inBrowser: "Continue in browser",
     opened: "Your browser opened ossidev.dk. Finish there, then come back here.",
     openedWith: (provider: string) => `Your browser opened ${provider}. Finish there, then come back here.`,

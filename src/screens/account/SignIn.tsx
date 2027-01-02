@@ -281,6 +281,7 @@ function Credentials() {
       return (
         <Card key="sign_in" title={t.title} hint={t.hint}>
           {providers(false)}
+          <button type="button" className="link" disabled={busy} onClick={() => void signIn(false)}>{t.passkey}</button>
           <form className="auth-form" onSubmit={submit} noValidate>
             <Field label={t.email} type="email" value={email} onChange={setEmail} autoComplete="username" autoFocus maxLength={128} />
             <PasswordField label={t.password} value={password} onChange={setPassword} autoComplete="current-password" maxLength={256} />
